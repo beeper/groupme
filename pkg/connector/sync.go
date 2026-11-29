@@ -191,15 +191,30 @@ func (gc *GMClient) checkMissedMessages(ctx context.Context, caughtUp []nativeCh
 				continue
 			}
 			resynced[chat.portalKey] = chat.latestID
+			ready, held, lastPush := gc.userChannelStatus()
 			gc.Main.br.QueueRemoteEvent(gc.UserLogin, gc.chatResync(chat, func(ctx context.Context, latest *database.Message) (bool, error) {
 				needed, err := gc.chatNeedsBackfill(ctx, chat, latest)
 				if needed {
-					zerolog.Ctx(ctx).Warn().Msg("Newest GroupMe message did not arrive over push, backfilling")
+					zerolog.Ctx(ctx).Warn().
+						Bool("user_channel_ready", ready).
+						Int("user_channel_held", held).
+						Time("user_channel_last_push", lastPush).
+						Msg("Newest GroupMe message did not arrive over push, backfilling")
 				}
 				return needed, err
 			}))
 		}
 	}
+}
+
+func (gc *GMClient) userChannelStatus() (ready bool, held int, lastPush time.Time) {
+	gc.pushMu.Lock()
+	transport := gc.pushTransport
+	gc.pushMu.Unlock()
+	if transport == nil {
+		return false, 0, time.Time{}
+	}
+	return transport.ChannelStatus(groupme.UserChannel(groupme.ID(gc.Meta.GMID)))
 }
 
 func (gc *GMClient) notePushedMessage(msg *groupme.Message) {
