@@ -122,6 +122,7 @@ type pushSubscription struct {
 	ready       bool
 	requested   bool
 	held        []*bayeuxMessage
+	lastPush    time.Time
 }
 
 var _ groupme.FayeClient = (*WSFayeClient)(nil)
@@ -225,6 +226,9 @@ func (c *WSFayeClient) handleIncoming(ctx context.Context, m *bayeuxMessage) {
 
 	c.mu.Lock()
 	sub, ok := c.subs[m.Chan]
+	if ok && m.MsgData["type"] != "ping" {
+		sub.lastPush = time.Now()
+	}
 	held := ok && !sub.ready
 	if held {
 		sub.held = append(sub.held, m)
@@ -240,6 +244,15 @@ func (c *WSFayeClient) handleIncoming(ctx context.Context, m *bayeuxMessage) {
 		return
 	}
 	c.deliver(ctx, sub, m)
+}
+
+func (c *WSFayeClient) ChannelStatus(channel string) (ready bool, held int, lastPush time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if sub := c.subs[channel]; sub != nil {
+		return sub.ready, len(sub.held), sub.lastPush
+	}
+	return false, 0, time.Time{}
 }
 
 func (c *WSFayeClient) deliver(ctx context.Context, sub *pushSubscription, m *bayeuxMessage) {
