@@ -66,7 +66,7 @@ func (gc *GMClient) fetchMessagePage(ctx context.Context, portalID networkid.Por
 		return nil, fmt.Errorf("invalid GroupMe portal type")
 	}
 	var meta *groupme.Meta
-	if errors.As(err, &meta) && meta.Code == groupme.HTTPNotModified {
+	if errors.As(err, &meta) && (meta.Code == groupme.HTTPNotModified || kind == PortalTypeGroup && before != "" && meta.Code == groupme.HTTPNotFound) {
 		return nil, nil
 	}
 	if err != nil {
