@@ -56,6 +56,8 @@ type GMClient struct {
 	pushTransport *groupmeext.WSFayeClient
 	stopSession   context.CancelFunc
 
+	silentChannelReconnectAt time.Time
+
 	tokenRejected atomic.Bool
 
 	blockMu      sync.Mutex
