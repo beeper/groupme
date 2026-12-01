@@ -107,6 +107,7 @@ type WSFayeClient struct {
 	clientID    string
 	subs        map[string]*pushSubscription
 	echoes      chan string
+	reconnect   chan error
 
 	pendingMu sync.Mutex
 	pending   map[string]chan *bayeuxMessage
@@ -582,14 +583,15 @@ func (c *WSFayeClient) connectAndRun(ctx context.Context) (handshook bool, err e
 	runCtx, cancelRun := context.WithCancel(ctx)
 	var workers sync.WaitGroup
 	echoes := make(chan string, 1)
+	reconnect := make(chan error, 1)
 
 	c.mu.Lock()
-	c.conn, c.connCtx, c.connWorkers, c.clientID, c.echoes = conn, runCtx, &workers, "", echoes
+	c.conn, c.connCtx, c.connWorkers, c.clientID, c.echoes, c.reconnect = conn, runCtx, &workers, "", echoes, reconnect
 	c.mu.Unlock()
 	defer func() {
 		cancelRun()
 		c.mu.Lock()
-		c.conn, c.clientID = nil, ""
+		c.conn, c.clientID, c.reconnect = nil, "", nil
 		for _, sub := range c.subs {
 			sub.subscribing, sub.ready, sub.held = false, false, nil
 		}
@@ -630,6 +632,22 @@ func (c *WSFayeClient) connectAndRun(ctx context.Context) (handshook bool, err e
 		return true, fmt.Errorf("ping loop: %w", err)
 	case err := <-echoErrCh:
 		return true, fmt.Errorf("echo loop: %w", err)
+	case err := <-reconnect:
+		return true, err
+	}
+}
+
+// Reconnect drops the current connection so Listen opens a new one.
+func (c *WSFayeClient) Reconnect(reason error) {
+	c.mu.Lock()
+	reconnect := c.reconnect
+	c.mu.Unlock()
+	if reconnect == nil {
+		return
+	}
+	select {
+	case reconnect <- reason:
+	default:
 	}
 }
 

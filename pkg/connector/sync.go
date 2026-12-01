@@ -33,10 +33,11 @@ import (
 )
 
 const (
-	missedMessageCheckInterval = 5 * time.Minute
-	reactionRefreshPaceMin     = time.Second
-	reactionRefreshPaceMax     = time.Minute
-	reactionRefreshMaxRetries  = 3
+	missedMessageCheckInterval     = 5 * time.Minute
+	silentChannelReconnectCooldown = time.Hour
+	reactionRefreshPaceMin         = time.Second
+	reactionRefreshPaceMax         = time.Minute
+	reactionRefreshMaxRetries      = 3
 )
 
 type nativeChat struct {
@@ -158,6 +159,7 @@ func (gc *GMClient) checkMissedMessages(ctx context.Context, caughtUp []nativeCh
 	for _, chat := range caughtUp {
 		resynced[chat.portalKey] = chat.latestID
 	}
+	var missedAt time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -175,6 +177,7 @@ func (gc *GMClient) checkMissedMessages(ctx context.Context, caughtUp []nativeCh
 			zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to list GroupMe chats to check for missed messages")
 			continue
 		}
+		missed := false
 		for _, chat := range chats {
 			if ctx.Err() != nil {
 				return
@@ -191,6 +194,7 @@ func (gc *GMClient) checkMissedMessages(ctx context.Context, caughtUp []nativeCh
 				continue
 			}
 			resynced[chat.portalKey] = chat.latestID
+			missed = true
 			ready, held, lastPush := gc.userChannelStatus()
 			gc.Main.br.QueueRemoteEvent(gc.UserLogin, gc.chatResync(chat, func(ctx context.Context, latest *database.Message) (bool, error) {
 				needed, err := gc.chatNeedsBackfill(ctx, chat, latest)
@@ -204,6 +208,39 @@ func (gc *GMClient) checkMissedMessages(ctx context.Context, caughtUp []nativeCh
 				return needed, err
 			}))
 		}
+		if !missed {
+			continue
+		}
+		ready, held, lastPush := gc.userChannelStatus()
+		if missedAt.IsZero() || !ready || held > 0 || !lastPush.Before(missedAt) || !gc.allowSilentChannelReconnect() {
+			missedAt = time.Now()
+			continue
+		}
+		zerolog.Ctx(ctx).Warn().
+			Time("user_channel_last_push", lastPush).
+			Time("first_missed_at", missedAt).
+			Msg("GroupMe user channel pushed no messages since an earlier missed message, reconnecting")
+		gc.reconnectPush(fmt.Errorf("user channel pushed no messages since %s", missedAt.UTC().Format(time.RFC3339)))
+		return
+	}
+}
+
+func (gc *GMClient) allowSilentChannelReconnect() bool {
+	gc.pushMu.Lock()
+	defer gc.pushMu.Unlock()
+	if time.Since(gc.silentChannelReconnectAt) < silentChannelReconnectCooldown {
+		return false
+	}
+	gc.silentChannelReconnectAt = time.Now()
+	return true
+}
+
+func (gc *GMClient) reconnectPush(reason error) {
+	gc.pushMu.Lock()
+	transport := gc.pushTransport
+	gc.pushMu.Unlock()
+	if transport != nil {
+		transport.Reconnect(reason)
 	}
 }
 
