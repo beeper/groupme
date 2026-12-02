@@ -1,6 +1,6 @@
 module github.com/beeper/groupme
 
-go 1.26.0
+go 1.27.0
 
 toolchain go1.27.1
 
@@ -12,7 +12,7 @@ require (
 	github.com/rs/zerolog v1.35.1
 	go.mau.fi/util v0.11.2-0.20261123232031-42f343a1bef8
 	golang.org/x/net v0.62.0
-	maunium.net/go/mautrix v0.33.1-0.20261124181705-cd9fbdda8ed9
+	maunium.net/go/mautrix v0.33.1-0.20261201134405-8ab817763b0e
 )
 
 require (

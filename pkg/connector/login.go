@@ -156,13 +156,13 @@ func (gl *GMLogin) SubmitUserInput(ctx context.Context, input map[string]string)
 		case gl.FlowID == LoginFlowIDToken:
 			return gl.finishLogin(ctx, input["token"])
 		case gl.FlowID != LoginFlowIDPassword:
-			return nil, bridgev2.RespError(mautrix.MBadState.WithMessage("unexpected login input").WithStatus(http.StatusBadRequest))
+			return nil, bridgev2.RespError(mautrix.MBadState.WithMessage("unexpected login input").WithStatus(http.StatusBadRequest)).WithLoginErrorKind(mautrix.LoginErrorKindInternal)
 		case gl.step == loginStepIDVerify && gl.verificationCode != "" && !gl.verificationConfirmed:
 			return gl.submitVerificationPIN(ctx, input["code"])
 		case gl.step == loginStepIDCredentials || gl.step == "":
 			return gl.submitCredentials(ctx, input["username"], input["password"])
 		default:
-			return nil, bridgev2.RespError(mautrix.MBadState.WithMessage("unexpected login input").WithStatus(http.StatusBadRequest))
+			return nil, bridgev2.RespError(mautrix.MBadState.WithMessage("unexpected login input").WithStatus(http.StatusBadRequest)).WithLoginErrorKind(mautrix.LoginErrorKindInternal)
 		}
 	})
 }
@@ -175,7 +175,7 @@ func (gl *GMLogin) SubmitCookies(ctx context.Context, cookies map[string]string)
 		case gl.FlowID == LoginFlowIDWeb || gl.step == loginStepIDWeb:
 			return gl.finishLogin(ctx, cookies["token"])
 		default:
-			return nil, bridgev2.RespError(mautrix.MBadState.WithMessage("unexpected browser cookies").WithStatus(http.StatusBadRequest))
+			return nil, bridgev2.RespError(mautrix.MBadState.WithMessage("unexpected browser cookies").WithStatus(http.StatusBadRequest)).WithLoginErrorKind(mautrix.LoginErrorKindInternal)
 		}
 	})
 }
@@ -184,7 +184,7 @@ func (gl *GMLogin) submit(ctx context.Context, fn func(context.Context) (*bridge
 	gl.mu.Lock()
 	defer gl.mu.Unlock()
 	if gl.complete {
-		return nil, bridgev2.RespError(mautrix.MBadState.WithMessage("login already completed").WithStatus(http.StatusBadRequest))
+		return nil, bridgev2.RespError(mautrix.MBadState.WithMessage("login already completed").WithStatus(http.StatusBadRequest)).WithLoginErrorKind(mautrix.LoginErrorKindInternal)
 	}
 	if err := gl.ctx.Err(); err != nil {
 		return nil, err
@@ -201,9 +201,9 @@ func wrapTokenValidationError(err error) error {
 	if errors.As(err, &meta) {
 		switch meta.Code {
 		case 401, 403:
-			return bridgev2.RespError(mautrix.MForbidden.WithMessage("GroupMe rejected that access token"))
+			return bridgev2.RespError(mautrix.MForbidden.WithMessage("GroupMe rejected that access token")).WithLoginErrorKind(mautrix.LoginErrorKindUserInput)
 		case 429:
-			return bridgev2.RespError(mautrix.MLimitExceeded.WithMessage("GroupMe is rate limiting sign-ins, try again later").WithStatus(http.StatusBadRequest))
+			return bridgev2.RespError(mautrix.MLimitExceeded.WithMessage("GroupMe is rate limiting sign-ins, try again later").WithStatus(http.StatusBadRequest)).WithLoginErrorKind(mautrix.LoginErrorKindRemoteLimit)
 		}
 	}
 	return bridgev2.RespError(mautrix.MUnknown.WithMessage("could not validate your GroupMe session; try signing in again"))
@@ -219,24 +219,24 @@ func wrapPasswordLoginError(err error) error {
 	switch authErr.StatusCode {
 	case http.StatusUnauthorized:
 		if authErr.IsVerificationError() {
-			return bridgev2.RespError(mautrix.MForbidden.WithMessage("GroupMe rejected the verification check for password sign-in; sign in with your browser instead"))
+			return bridgev2.RespError(mautrix.MForbidden.WithMessage("GroupMe rejected the verification check for password sign-in; sign in with your browser instead")).WithLoginErrorKind(mautrix.LoginErrorKindRemoteLimit)
 		}
 		if authErr.MetaCode == 40121 {
-			return bridgev2.RespError(mautrix.MForbidden.WithMessage("GroupMe has banned this account"))
+			return bridgev2.RespError(mautrix.MForbidden.WithMessage("GroupMe has banned this account")).WithLoginErrorKind(mautrix.LoginErrorKindUserAccount)
 		}
-		return bridgev2.RespError(mautrix.MForbidden.WithMessage("incorrect GroupMe email, phone number or password. If you sign in to GroupMe with Google, Microsoft or Apple, set a password at https://web.groupme.com/forgot_password and use that instead"))
+		return bridgev2.RespError(mautrix.MForbidden.WithMessage("incorrect GroupMe email, phone number or password. If you sign in to GroupMe with Google, Microsoft or Apple, set a password at https://web.groupme.com/forgot_password and use that instead")).WithLoginErrorKind(mautrix.LoginErrorKindUserInput)
 	case http.StatusForbidden:
-		return bridgev2.RespError(mautrix.MForbidden.WithMessage("GroupMe has locked this account; sign in on web.groupme.com to unlock it"))
+		return bridgev2.RespError(mautrix.MForbidden.WithMessage("GroupMe has locked this account; sign in on web.groupme.com to unlock it")).WithLoginErrorKind(mautrix.LoginErrorKindUserAccount)
 	case http.StatusNotFound:
-		return bridgev2.RespError(mautrix.MForbidden.WithMessage("no GroupMe account matches that email or phone number"))
+		return bridgev2.RespError(mautrix.MForbidden.WithMessage("no GroupMe account matches that email or phone number")).WithLoginErrorKind(mautrix.LoginErrorKindUserInput)
 	case http.StatusNotAcceptable:
-		return bridgev2.RespError(mautrix.MForbidden.WithMessage("GroupMe needs to verify your age; sign in on web.groupme.com first"))
+		return bridgev2.RespError(mautrix.MForbidden.WithMessage("GroupMe needs to verify your age; sign in on web.groupme.com first")).WithLoginErrorKind(mautrix.LoginErrorKindUserAccount)
 	case http.StatusConflict:
-		return bridgev2.RespError(mautrix.MForbidden.WithMessage("this GroupMe account is scheduled for deletion; sign in on web.groupme.com to keep it"))
+		return bridgev2.RespError(mautrix.MForbidden.WithMessage("this GroupMe account is scheduled for deletion; sign in on web.groupme.com to keep it")).WithLoginErrorKind(mautrix.LoginErrorKindUserAccount)
 	case http.StatusGone:
-		return bridgev2.RespError(mautrix.MForbidden.WithMessage("GroupMe needs you to verify your phone number; sign in on web.groupme.com first"))
+		return bridgev2.RespError(mautrix.MForbidden.WithMessage("GroupMe needs you to verify your phone number; sign in on web.groupme.com first")).WithLoginErrorKind(mautrix.LoginErrorKindUserAccount)
 	case http.StatusTooManyRequests:
-		return bridgev2.RespError(mautrix.MLimitExceeded.WithMessage("GroupMe is rate limiting sign-ins, try again later").WithStatus(http.StatusBadRequest))
+		return bridgev2.RespError(mautrix.MLimitExceeded.WithMessage("GroupMe is rate limiting sign-ins, try again later").WithStatus(http.StatusBadRequest)).WithLoginErrorKind(mautrix.LoginErrorKindRemoteLimit)
 	}
 	return bridgev2.RespError(mautrix.MUnknown.WithMessage("GroupMe sign-in failed; try again later"))
 }
@@ -250,11 +250,11 @@ func wrapVerificationError(err error) error {
 	}
 	switch {
 	case authErr.MetaCode == 40003:
-		return bridgev2.RespError(mautrix.MLimitExceeded.WithMessage("too many incorrect codes; start the GroupMe login again later").WithStatus(http.StatusBadRequest))
+		return bridgev2.RespError(mautrix.MLimitExceeded.WithMessage("too many incorrect codes; start the GroupMe login again later").WithStatus(http.StatusBadRequest)).WithLoginErrorKind(mautrix.LoginErrorKindUserInput)
 	case authErr.MetaCode == 40602:
-		return bridgev2.RespError(mautrix.MForbidden.WithMessage("the GroupMe verification code expired; start the login again"))
+		return bridgev2.RespError(mautrix.MForbidden.WithMessage("the GroupMe verification code expired; start the login again")).WithLoginErrorKind(mautrix.LoginErrorKindAbandoned)
 	case authErr.StatusCode == http.StatusTooManyRequests:
-		return bridgev2.RespError(mautrix.MLimitExceeded.WithMessage("GroupMe is rate limiting sign-ins, try again later").WithStatus(http.StatusBadRequest))
+		return bridgev2.RespError(mautrix.MLimitExceeded.WithMessage("GroupMe is rate limiting sign-ins, try again later").WithStatus(http.StatusBadRequest)).WithLoginErrorKind(mautrix.LoginErrorKindRemoteLimit)
 	}
 	return bridgev2.RespError(mautrix.MUnknown.WithMessage("GroupMe could not send or check the verification code; start the login again"))
 }
@@ -271,7 +271,7 @@ func (gl *GMLogin) clearPasswordState() {
 func (gl *GMLogin) submitCredentials(_ context.Context, username, password string) (*bridgev2.LoginStep, error) {
 	username = strings.TrimSpace(username)
 	if username == "" || password == "" {
-		return nil, bridgev2.RespError(mautrix.MInvalidParam.WithMessage("email or phone number and password are required"))
+		return nil, bridgev2.RespError(mautrix.MInvalidParam.WithMessage("email or phone number and password are required")).WithLoginErrorKind(mautrix.LoginErrorKindUserInput)
 	}
 	gl.username = username
 	gl.password = password
@@ -382,7 +382,7 @@ func (gl *GMLogin) completePasswordLogin(ctx context.Context, verifyToken string
 func (gl *GMLogin) submitVerificationPIN(ctx context.Context, pin string) (*bridgev2.LoginStep, error) {
 	pin = strings.TrimSpace(pin)
 	if pin == "" {
-		return nil, bridgev2.RespError(mautrix.MInvalidParam.WithMessage("verification code is required"))
+		return nil, bridgev2.RespError(mautrix.MInvalidParam.WithMessage("verification code is required")).WithLoginErrorKind(mautrix.LoginErrorKindUserInput)
 	}
 	err := groupmeext.ConfirmVerification(ctx, gl.clientHTTP, gl.verificationCode, pin)
 	if ctx.Err() != nil {
@@ -593,7 +593,7 @@ func (gl *GMLogin) verifyStep(instructions l10n.Message) *bridgev2.LoginStep {
 func (gl *GMLogin) finishLogin(ctx context.Context, token string) (*bridgev2.LoginStep, error) {
 	token = strings.TrimSpace(token)
 	if token == "" {
-		return nil, bridgev2.RespError(mautrix.MInvalidParam.WithMessage("access token is required"))
+		return nil, bridgev2.RespError(mautrix.MInvalidParam.WithMessage("access token is required")).WithLoginErrorKind(mautrix.LoginErrorKindUserInput)
 	}
 	client := groupmeext.NewClient(token)
 	defer client.Close()
