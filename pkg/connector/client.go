@@ -63,8 +63,9 @@ type GMClient struct {
 	blockMu      sync.Mutex
 	blockChanged map[groupme.ID]time.Time
 
-	readCheckpointsMu sync.Mutex
-	readCheckpoints   map[groupme.ID]groupme.ID
+	readCheckpointsMu      sync.Mutex
+	readCheckpoints        map[groupme.ID]groupme.ID
+	bridgedReadCheckpoints map[groupme.ID]groupme.ID
 
 	subgroupMu      sync.Mutex
 	subgroupParents map[groupme.ID]groupme.ID
