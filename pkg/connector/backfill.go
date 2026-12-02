@@ -188,7 +188,7 @@ func (gc *GMClient) FetchMessages(ctx context.Context, params bridgev2.FetchMess
 			resp.MarkRead = false
 			resp.CompleteCallback = func() {
 				go func() {
-					if evt := gc.readCheckpointEvent(*checkpoint); evt != nil {
+					if evt := gc.readCheckpointEvent(*checkpoint, false); evt != nil {
 						gc.Main.br.QueueRemoteEvent(gc.UserLogin, evt)
 					}
 				}()
