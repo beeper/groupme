@@ -98,6 +98,7 @@ func (gc *GMClient) HandleMatrixReadReceipt(ctx context.Context, msg *bridgev2.M
 		return gc.wrapGroupMeError(err, "failed to mark as read")
 	}
 	gc.recordReadCheckpoint(conversation, ParseMessageID(target.ID))
+	gc.advanceBridgedReadCheckpoint(conversation, ParseMessageID(target.ID))
 	// bridgev2 invokes this for public m.read only. Implicit receipts from
 	// sending a message update our checkpoint without publishing a seen event.
 	if kind, _ := ParsePortalID(msg.Portal.ID); kind == PortalTypeDM && !msg.Implicit {
