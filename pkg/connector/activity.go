@@ -108,10 +108,10 @@ func (gc *GMClient) HandleMatrixReadReceipt(ctx context.Context, msg *bridgev2.M
 	return nil
 }
 
-func (gc *GMClient) readCheckpointEvent(receipt groupmeext.ReadCheckpoint) *nativeReceipt {
+func (gc *GMClient) readCheckpointEvent(receipt groupmeext.ReadCheckpoint, dedup bool) *nativeReceipt {
 	gc.recordReadCheckpoint(receipt.ConversationID, receipt.LastReadMessageID)
 	key := gc.portalForConversation(receipt.ConversationID)
-	if key.ID == "" || receipt.LastReadMessageID == "" || !gc.advanceBridgedReadCheckpoint(receipt.ConversationID, receipt.LastReadMessageID) {
+	if key.ID == "" || receipt.LastReadMessageID == "" || (dedup && !gc.advanceBridgedReadCheckpoint(receipt.ConversationID, receipt.LastReadMessageID)) {
 		return nil
 	}
 	return &nativeReceipt{client: gc, Receipt: &simplevent.Receipt{
@@ -180,7 +180,7 @@ func (gc *GMClient) syncReadCheckpoints(ctx context.Context) {
 		return
 	}
 	for _, receipt := range receipts {
-		if evt := gc.readCheckpointEvent(receipt); evt != nil {
+		if evt := gc.readCheckpointEvent(receipt, true); evt != nil {
 			gc.Main.br.QueueRemoteEvent(gc.UserLogin, evt)
 		}
 	}
@@ -294,7 +294,7 @@ func (gc *GMClient) parseActivity(msg groupme.PushMessage) ([]bridgev2.RemoteEve
 			return nil, true
 		}
 		for _, receipt := range data.Subject.Receipts {
-			if evt := gc.readCheckpointEvent(receipt); evt != nil {
+			if evt := gc.readCheckpointEvent(receipt, true); evt != nil {
 				events = append(events, evt)
 			}
 		}
