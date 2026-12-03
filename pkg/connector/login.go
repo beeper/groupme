@@ -18,9 +18,12 @@ package connector
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -36,22 +39,38 @@ import (
 )
 
 const (
-	LoginFlowIDPassword = "password"
-	LoginFlowIDWeb      = "web"
-	LoginFlowIDToken    = "access-token"
+	LoginFlowIDPassword  = "password"
+	LoginFlowIDWeb       = "web"
+	LoginFlowIDToken     = "access-token"
+	LoginFlowIDGoogle    = "google"
+	LoginFlowIDMicrosoft = "microsoft"
+	LoginFlowIDApple     = "apple"
 
 	loginStepIDCredentials                  = "fi.mau.groupme.login.credentials"
 	loginStepIDBrowserVerification          = "fi.mau.groupme.login.browser_verification"
 	loginStepIDBrowserVerificationChallenge = "fi.mau.groupme.login.browser_verification_challenge"
 	loginStepIDVerify                       = "fi.mau.groupme.login.verify"
 	loginStepIDWeb                          = "fi.mau.groupme.login.web"
+	loginStepIDSSO                          = "fi.mau.groupme.login.sso"
 	loginStepIDEnterToken                   = "fi.mau.groupme.login.enter_token"
 	loginStepIDComplete                     = "fi.mau.groupme.login.complete"
 
 	loginFieldVerifyToken  = "verify_token"
 	loginFieldVerifyStatus = "verify_status"
+	loginFieldSSOCallback  = "callback_url"
 	verifyStatusChallenge  = "challenge"
+
+	// GroupMe's desktop app opens this sign-in link in the system browser, which starts the
+	// provider's sign-in straight away and hands the session back through ssoCallbackPrefix.
+	ssoSignInURL      = "https://web.groupme.com/signin"
+	ssoCallbackPrefix = "groupme://oauth/callback#"
 )
+
+var ssoFlowInstructions = map[string]l10n.Message{
+	LoginFlowIDGoogle:    msgStepSSOGoogleInstructions.Message(),
+	LoginFlowIDMicrosoft: msgStepSSOMicrosoftInstructions.Message(),
+	LoginFlowIDApple:     msgStepSSOAppleInstructions.Message(),
+}
 
 func (gc *GMConnector) GetLoginFlows() []bridgev2.LoginFlow {
 	return []bridgev2.LoginFlow{{
@@ -63,6 +82,18 @@ func (gc *GMConnector) GetLoginFlows() []bridgev2.LoginFlow {
 		Description: msgFlowPasswordDescription.Message(),
 		ID:          LoginFlowIDPassword,
 	}, {
+		Name:        msgFlowGoogleName.Message(),
+		Description: msgFlowGoogleDescription.Message(),
+		ID:          LoginFlowIDGoogle,
+	}, {
+		Name:        msgFlowMicrosoftName.Message(),
+		Description: msgFlowMicrosoftDescription.Message(),
+		ID:          LoginFlowIDMicrosoft,
+	}, {
+		Name:        msgFlowAppleName.Message(),
+		Description: msgFlowAppleDescription.Message(),
+		ID:          LoginFlowIDApple,
+	}, {
 		Name:        msgFlowTokenName.Message(),
 		Description: msgFlowTokenDescription.Message(),
 		ID:          LoginFlowIDToken,
@@ -71,7 +102,7 @@ func (gc *GMConnector) GetLoginFlows() []bridgev2.LoginFlow {
 
 func (gc *GMConnector) CreateLogin(ctx context.Context, user *bridgev2.User, flowID string) (bridgev2.LoginProcess, error) {
 	switch flowID {
-	case LoginFlowIDWeb, LoginFlowIDPassword, LoginFlowIDToken:
+	case LoginFlowIDWeb, LoginFlowIDPassword, LoginFlowIDToken, LoginFlowIDGoogle, LoginFlowIDMicrosoft, LoginFlowIDApple:
 	default:
 		return nil, bridgev2.ErrInvalidLoginFlowID
 	}
@@ -98,6 +129,7 @@ type GMLogin struct {
 	verificationConfirmed bool
 	browserAttempt        uint64
 	visibleVerifyTried    bool
+	ssoState              string
 }
 
 var _ bridgev2.LoginProcessWithParams = (*GMLogin)(nil)
@@ -132,6 +164,8 @@ func (gl *GMLogin) StartWithParams(ctx context.Context, params bridgev2.LoginSta
 		return gl.credentialsStep(msgStepCredentialsInstructions.Message()), nil
 	case LoginFlowIDWeb:
 		return gl.webStep(msgStepWebInstructions.Message()), nil
+	case LoginFlowIDGoogle, LoginFlowIDMicrosoft, LoginFlowIDApple:
+		return gl.ssoStep(), nil
 	default:
 		gl.step = loginStepIDEnterToken
 		return &bridgev2.LoginStep{
@@ -172,6 +206,8 @@ func (gl *GMLogin) SubmitCookies(ctx context.Context, cookies map[string]string)
 		switch {
 		case gl.step == loginStepIDBrowserVerification || gl.step == loginStepIDBrowserVerificationChallenge:
 			return gl.submitBrowserVerification(ctx, cookies)
+		case gl.step == loginStepIDSSO:
+			return gl.submitSSOCallback(ctx, cookies[loginFieldSSOCallback])
 		case gl.FlowID == LoginFlowIDWeb || gl.step == loginStepIDWeb:
 			return gl.finishLogin(ctx, cookies["token"])
 		default:
@@ -224,7 +260,7 @@ func wrapPasswordLoginError(err error) error {
 		if authErr.MetaCode == 40121 {
 			return bridgev2.RespError(mautrix.MForbidden.WithMessage("GroupMe has banned this account")).WithLoginErrorKind(mautrix.LoginErrorKindUserAccount)
 		}
-		return bridgev2.RespError(mautrix.MForbidden.WithMessage("incorrect GroupMe email, phone number or password. If you sign in to GroupMe with Google, Microsoft or Apple, set a password at https://web.groupme.com/forgot_password and use that instead")).WithLoginErrorKind(mautrix.LoginErrorKindUserInput)
+		return bridgev2.RespError(mautrix.MForbidden.WithMessage("incorrect GroupMe email, phone number or password. If you sign in to GroupMe with Google, Microsoft or Apple, choose that provider from the login options instead")).WithLoginErrorKind(mautrix.LoginErrorKindUserInput)
 	case http.StatusForbidden:
 		return bridgev2.RespError(mautrix.MForbidden.WithMessage("GroupMe has locked this account; sign in on web.groupme.com to unlock it")).WithLoginErrorKind(mautrix.LoginErrorKindUserAccount)
 	case http.StatusNotFound:
@@ -422,6 +458,44 @@ func (gl *GMLogin) webStep(instructions l10n.Message) *bridgev2.LoginStep {
 			}},
 		},
 	}
+}
+
+func (gl *GMLogin) ssoStep() *bridgev2.LoginStep {
+	gl.step = loginStepIDSSO
+	gl.ssoState = rand.Text()
+	signInURL := ssoSignInURL + "?" + url.Values{
+		"desktop_auth": {"1"},
+		"provider":     {gl.FlowID},
+		"state":        {gl.ssoState},
+	}.Encode()
+	return &bridgev2.LoginStep{
+		Type:         bridgev2.LoginStepTypeCookies,
+		StepID:       loginStepIDSSO,
+		Instructions: ssoFlowInstructions[gl.FlowID],
+		CookiesParams: &bridgev2.LoginCookiesParams{
+			URL: signInURL,
+			Fields: []bridgev2.LoginCookieField{{
+				ID:       loginFieldSSOCallback,
+				Required: true,
+				Sources: []bridgev2.LoginCookieFieldSource{{
+					Type:            bridgev2.LoginCookieTypeRedirectURL,
+					RequestURLRegex: "^" + regexp.QuoteMeta(ssoCallbackPrefix),
+				}},
+			}},
+		},
+	}
+}
+
+func (gl *GMLogin) submitSSOCallback(ctx context.Context, callbackURL string) (*bridgev2.LoginStep, error) {
+	fragment, ok := strings.CutPrefix(strings.TrimSpace(callbackURL), ssoCallbackPrefix)
+	if !ok {
+		return nil, bridgev2.RespError(mautrix.MInvalidParam.WithMessage("GroupMe did not return a session after sign-in; start the login again")).WithLoginErrorKind(mautrix.LoginErrorKindInternal)
+	}
+	params, err := url.ParseQuery(fragment)
+	if err != nil || gl.ssoState == "" || params.Get("state") != gl.ssoState {
+		return nil, bridgev2.RespError(mautrix.MForbidden.WithMessage("GroupMe's sign-in response doesn't match this login; start the login again")).WithLoginErrorKind(mautrix.LoginErrorKindInternal)
+	}
+	return gl.finishLogin(ctx, params.Get("access_token"))
 }
 
 func (gl *GMLogin) browserVerificationStep(hidden bool, instructions l10n.Message) *bridgev2.LoginStep {
