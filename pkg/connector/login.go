@@ -260,7 +260,7 @@ func wrapPasswordLoginError(err error) error {
 		if authErr.MetaCode == 40121 {
 			return bridgev2.RespError(mautrix.MForbidden.WithMessage("GroupMe has banned this account")).WithLoginErrorKind(mautrix.LoginErrorKindUserAccount)
 		}
-		return bridgev2.RespError(mautrix.MForbidden.WithMessage("incorrect GroupMe email, phone number or password. If you sign in to GroupMe with Google, Microsoft or Apple, set a password at https://web.groupme.com/forgot_password and use that instead")).WithLoginErrorKind(mautrix.LoginErrorKindUserInput)
+		return bridgev2.RespError(mautrix.MForbidden.WithMessage("incorrect GroupMe email, phone number or password. If you sign in to GroupMe with Google, Microsoft or Apple, choose that provider from the login options instead")).WithLoginErrorKind(mautrix.LoginErrorKindUserInput)
 	case http.StatusForbidden:
 		return bridgev2.RespError(mautrix.MForbidden.WithMessage("GroupMe has locked this account; sign in on web.groupme.com to unlock it")).WithLoginErrorKind(mautrix.LoginErrorKindUserAccount)
 	case http.StatusNotFound:
