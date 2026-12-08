@@ -5,11 +5,7 @@ go 1.27.0
 toolchain go1.27.1
 
 require (
-<<<<<<< HEAD
-	github.com/beeper/groupme-lib v0.2.1-0.20261208153748-49907e286fc6
-=======
-	github.com/beeper/groupme-lib v0.2.1-0.20261208160731-c062c18b653b
->>>>>>> origin/main
+	github.com/beeper/groupme-lib v0.2.1-0.20261208161007-5c3514269f15
 	github.com/coder/websocket v1.8.15
 	github.com/google/uuid v1.2.0
 	github.com/mattn/go-sqlite3 v1.14.53
