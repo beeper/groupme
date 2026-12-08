@@ -95,6 +95,9 @@ func (gc *GMClient) subgroupChatInfo(ctx context.Context, portal *bridgev2.Porta
 	info := gc.groupChatInfo(ctx, portal, parent)
 	info.Members.PowerLevels.Invite = ptr.Ptr(unsupportedPL)
 	info.Members.PowerLevels.Kick = ptr.Ptr(unsupportedPL)
+	for evtType := range info.Members.PowerLevels.Events {
+		info.Members.PowerLevels.Events[evtType] = unsupportedPL
+	}
 	if sub.Topic != "" {
 		info.Name = ptr.Ptr(fmt.Sprintf("%s / %s", parent.Name, sub.Topic))
 	}
