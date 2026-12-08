@@ -216,6 +216,13 @@ func memberPowerLevel(roles []string) int {
 	return memberPL
 }
 
+func sendPowerLevel(groupType string) int {
+	if groupType == "announcement" {
+		return adminPL
+	}
+	return memberPL
+}
+
 func (gc *GMClient) groupChatInfo(ctx context.Context, portal *bridgev2.Portal, group *groupme.Group) *bridgev2.ChatInfo {
 	editPL := adminPL
 	if group.Type == "private" {
@@ -225,15 +232,21 @@ func (gc *GMClient) groupChatInfo(ctx context.Context, portal *bridgev2.Portal, 
 		IsFull:    true,
 		MemberMap: make(bridgev2.ChatMemberMap, len(group.Members)),
 		PowerLevels: &bridgev2.PowerLevelOverrides{
+			EventsDefault: ptr.Ptr(sendPowerLevel(group.Type)),
+			Invite:        ptr.Ptr(editPL),
+			Kick:          ptr.Ptr(adminPL),
+			Ban:           ptr.Ptr(unsupportedPL),
+			StateDefault:  ptr.Ptr(unsupportedPL),
 			Events: map[event.Type]int{
-				event.StateRoomName:   editPL,
-				event.StateRoomAvatar: editPL,
-				event.StateTopic:      editPL,
+				event.StatePowerLevels:          ownerPL,
+				event.StateRoomName:             editPL,
+				event.StateRoomAvatar:           editPL,
+				event.StateTopic:                editPL,
+				event.EventEncrypted:            memberPL,
+				event.EventReaction:             memberPL,
+				event.EventRedaction:            memberPL,
+				event.EventUnstablePollResponse: memberPL,
 			},
-			Invite:       ptr.Ptr(editPL),
-			Kick:         ptr.Ptr(adminPL),
-			Ban:          ptr.Ptr(unsupportedPL),
-			StateDefault: ptr.Ptr(unsupportedPL),
 		},
 	}
 	for _, m := range group.Members {

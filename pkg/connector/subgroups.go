@@ -22,6 +22,7 @@ import (
 
 	"go.mau.fi/util/ptr"
 	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/event"
 
 	"github.com/beeper/groupme-lib"
 )
@@ -95,7 +96,10 @@ func (gc *GMClient) subgroupChatInfo(ctx context.Context, portal *bridgev2.Porta
 	info := gc.groupChatInfo(ctx, portal, parent)
 	info.Members.PowerLevels.Invite = ptr.Ptr(unsupportedPL)
 	info.Members.PowerLevels.Kick = ptr.Ptr(unsupportedPL)
-	info.Members.PowerLevels.Events = nil
+	info.Members.PowerLevels.EventsDefault = ptr.Ptr(sendPowerLevel(sub.Type))
+	for _, evtType := range []event.Type{event.StatePowerLevels, event.StateRoomName, event.StateRoomAvatar, event.StateTopic} {
+		info.Members.PowerLevels.Events[evtType] = unsupportedPL
+	}
 	if sub.Topic != "" {
 		info.Name = ptr.Ptr(fmt.Sprintf("%s / %s", parent.Name, sub.Topic))
 	}
