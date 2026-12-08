@@ -18,7 +18,6 @@ package connector
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -67,12 +66,12 @@ func (gc *GMClient) HandleTextMessage(msg groupme.Message) {
 	}
 	gc.Main.br.QueueRemoteEvent(gc.UserLogin, gc.makeRemoteMessage(msg))
 	gc.subscribeToChat(gc.portalKeyForMessage(&msg).ID)
-	if msg.Event != nil && slices.Contains(roleEventTypes, msg.Event.Type) {
-		gc.resyncGroup(cmp.Or(msg.ParentID, msg.GroupID))
+	if msg.Event != nil && slices.Contains(chatInfoEventTypes, msg.Event.Type) {
+		gc.resyncGroup(msg.GroupID)
 	}
 }
 
-var roleEventTypes = []string{"group.role_change_admin", "group.user.role_update", "group.owner_changed", "group.type_change"}
+var chatInfoEventTypes = []string{"group.owner_changed", "group.type_change", "group.subgroup_type_change"}
 
 func (gc *GMClient) makeRemoteMessage(msg groupme.Message) *simplevent.Message[*groupme.Message] {
 	portalKey := gc.portalKeyForMessage(&msg)
@@ -596,6 +595,10 @@ func (gc *GMClient) HandleNewAvatarInGroup(group, user groupme.ID, url string) {
 }
 
 func (gc *GMClient) HandleMembers(group groupme.ID, members []groupme.Member, added bool) {
+	gc.resyncGroup(group)
+}
+
+func (gc *GMClient) HandleMemberRole(group, user groupme.ID, role string) {
 	gc.resyncGroup(group)
 }
 
