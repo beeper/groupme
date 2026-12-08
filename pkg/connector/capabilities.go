@@ -77,7 +77,7 @@ var fileMimes = map[string]event.CapabilitySupportLevel{
 }
 
 var roomCaps = &event.RoomFeatures{
-	ID: "fi.mau.groupme.capabilities.2026_11_10.1",
+	ID: "fi.mau.groupme.capabilities.2026_12_08.1",
 	Formatting: event.FormattingFeatureMap{
 		event.FmtUserLink: event.CapLevelFullySupported,
 	},
@@ -123,13 +123,26 @@ var roomCaps = &event.RoomFeatures{
 	LocationMessage:     event.CapLevelPartialSupport,
 	// Beeper also uses this capability to enable voting on received polls.
 	Poll: event.CapLevelPartialSupport,
+	MemberActions: event.MemberFeatureMap{
+		event.MemberActionInvite: event.CapLevelFullySupported,
+		event.MemberActionKick:   event.CapLevelFullySupported,
+		event.MemberActionLeave:  event.CapLevelFullySupported,
+	},
 }
+
+var subgroupRoomCaps = func() *event.RoomFeatures {
+	caps := roomCaps.Clone()
+	caps.ID += ".subgroup"
+	caps.MemberActions = nil
+	return caps
+}()
 
 var dmRoomCaps = func() *event.RoomFeatures {
 	caps := roomCaps.Clone()
 	caps.ID += ".dm"
 	delete(caps.File, event.MsgFile)
 	caps.Poll = event.CapLevelUnsupported
+	caps.MemberActions = nil
 	caps.ReadReceipts = true
 	caps.DeleteChat = true
 	caps.BlockUser = true
@@ -142,8 +155,11 @@ var dmRoomCaps = func() *event.RoomFeatures {
 
 func (gc *GMClient) GetCapabilities(ctx context.Context, portal *bridgev2.Portal) *event.RoomFeatures {
 	if portal != nil {
-		if portalType, _ := ParsePortalID(portal.ID); portalType == PortalTypeDM {
+		portalType, gmid := ParsePortalID(portal.ID)
+		if portalType == PortalTypeDM {
 			return dmRoomCaps
+		} else if gc.subgroupParent(portal, gmid) != "" {
+			return subgroupRoomCaps
 		}
 	}
 	return roomCaps
