@@ -204,7 +204,7 @@ func (gc *GMClient) convertGroupMeMessageParts(ctx context.Context, portal *brid
 
 	stickerURL := strings.TrimSpace(msg.Text)
 	isSticker := groupmeext.IsStickerURL(stickerURL)
-	for i, att := range msg.Attachments {
+	for i, att := range append(slices.Clone(msg.Attachments), albumAttachments(msg)...) {
 		if att == nil {
 			continue
 		}
