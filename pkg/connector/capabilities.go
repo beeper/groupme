@@ -126,6 +126,7 @@ var roomCaps = &event.RoomFeatures{
 	MemberActions: event.MemberFeatureMap{
 		event.MemberActionInvite: event.CapLevelFullySupported,
 		event.MemberActionKick:   event.CapLevelFullySupported,
+		event.MemberActionLeave:  event.CapLevelFullySupported,
 	},
 }
 
