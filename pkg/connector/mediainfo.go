@@ -100,7 +100,10 @@ func visibleText(msg *groupme.Message) string {
 		return ""
 	}
 	if link := calendarEventLink(msg); link != "" && !strings.Contains(text, link) {
-		text = strings.TrimRightFunc(text, unicode.IsSpace) + "\n" + link
+		if text = strings.TrimRightFunc(text, unicode.IsSpace); text != "" {
+			text += "\n"
+		}
+		text += link
 	}
 	return text
 }
