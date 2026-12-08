@@ -21,6 +21,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"slices"
 
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/ptr"
@@ -197,10 +198,33 @@ func (gc *GMClient) GetUserInfo(ctx context.Context, ghost *bridgev2.Ghost) (*br
 	return &bridgev2.UserInfo{Name: ptr.Ptr(string(gmid))}, nil
 }
 
+const (
+	ownerPL  = 75
+	adminPL  = 50
+	memberPL = 0
+)
+
+func memberPowerLevel(roles []string) int {
+	if slices.Contains(roles, "owner") {
+		return ownerPL
+	} else if slices.Contains(roles, "admin") {
+		return adminPL
+	}
+	return memberPL
+}
+
 func (gc *GMClient) groupChatInfo(ctx context.Context, portal *bridgev2.Portal, group *groupme.Group) *bridgev2.ChatInfo {
+	invitePL := adminPL
+	if group.Type == "private" {
+		invitePL = memberPL
+	}
 	members := &bridgev2.ChatMemberList{
 		IsFull:    true,
 		MemberMap: make(bridgev2.ChatMemberMap, len(group.Members)),
+		PowerLevels: &bridgev2.PowerLevelOverrides{
+			Invite: ptr.Ptr(invitePL),
+			Kick:   ptr.Ptr(adminPL),
+		},
 	}
 	for _, m := range group.Members {
 		if m == nil || m.UserID == "" {
@@ -229,6 +253,7 @@ func (gc *GMClient) groupChatInfo(ctx context.Context, portal *bridgev2.Portal, 
 			},
 			Membership: "join",
 			UserInfo:   info,
+			PowerLevel: ptr.Ptr(memberPowerLevel(m.Roles)),
 		})
 	}
 	if meta, ok := portal.Metadata.(*PortalMetadata); ok {

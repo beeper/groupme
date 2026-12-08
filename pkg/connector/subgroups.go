@@ -93,6 +93,8 @@ func (gc *GMClient) subgroupChatInfo(ctx context.Context, portal *bridgev2.Porta
 		return nil, fmt.Errorf("GroupMe returned invalid group metadata")
 	}
 	info := gc.groupChatInfo(ctx, portal, parent)
+	info.Members.PowerLevels.Invite = ptr.Ptr(100)
+	info.Members.PowerLevels.Kick = ptr.Ptr(100)
 	if sub.Topic != "" {
 		info.Name = ptr.Ptr(fmt.Sprintf("%s / %s", parent.Name, sub.Topic))
 	}
