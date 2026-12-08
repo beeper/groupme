@@ -107,6 +107,7 @@ func (gc *GMClient) catchUp(ctx context.Context) ([]nativeChat, error) {
 		return nil, err
 	}
 	gc.syncBlockedUsers(ctx)
+	gc.syncPinnedChats(ctx)
 	zerolog.Ctx(ctx).Info().Int("chat_count", len(chats)).Msg("Syncing GroupMe chats")
 	for _, chat := range chats {
 		if ctx.Err() != nil {

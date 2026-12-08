@@ -165,6 +165,7 @@ func (gc *GMClient) dmChatInfo(ctx context.Context, gmid groupme.ID, partner *gr
 		Members:        members,
 		Type:           &roomType,
 		CanBackfill:    true,
+		UserLocal:      &bridgev2.UserLocalPortalInfo{Tag: gc.pinnedTag(conversationID)},
 	}
 }
 
@@ -281,5 +282,9 @@ func (gc *GMClient) groupChatInfo(ctx context.Context, portal *bridgev2.Portal, 
 		Members:     members,
 		Type:        &roomType,
 		CanBackfill: true,
+		UserLocal: &bridgev2.UserLocalPortalInfo{
+			MutedUntil: groupMutedUntil(group.MutedUntil),
+			Tag:        gc.pinnedTag(group.ID),
+		},
 	}
 }

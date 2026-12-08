@@ -100,6 +100,7 @@ func (gc *GMClient) subgroupChatInfo(ctx context.Context, portal *bridgev2.Porta
 		info.Name = ptr.Ptr(fmt.Sprintf("%s / %s", parent.Name, sub.Topic))
 	}
 	info.Topic = nil
+	info.UserLocal = &bridgev2.UserLocalPortalInfo{MutedUntil: groupMutedUntil(sub.MutedUntil)}
 	if sub.AvatarURL != "" {
 		info.Avatar = gc.avatarFor(ctx, sub.AvatarURL)
 	}
