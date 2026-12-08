@@ -28,7 +28,7 @@ const (
 	addMembersResultsAttempts = 5
 )
 
-func (gc *GMClient) HandleMatrixMembership(ctx context.Context, msg *bridgev2.MatrixMembershipChange) (*bridgev2.MatrixMembershipResult, error) {
+func (gc *GMClient) HandleMatrixMembership(ctx context.Context, msg *bridgev2.MatrixMembershipChange) (_ *bridgev2.MatrixMembershipResult, err error) {
 	if msg.Type.IsSelf && msg.OrigSender != nil {
 		return nil, nil
 	}
@@ -46,7 +46,11 @@ func (gc *GMClient) HandleMatrixMembership(ctx context.Context, msg *bridgev2.Ma
 	} else if gc.subgroupParent(msg.Portal, groupID) != "" {
 		return nil, permanentFailure(event.MessageStatusUnsupported, "manage members from the main GroupMe group, not a topic")
 	}
-
+	defer func() {
+		if err != nil {
+			gc.resyncGroup(groupID)
+		}
+	}()
 	userID, name, err := targetUser(msg.Target)
 	if err != nil {
 		return nil, err
