@@ -68,23 +68,25 @@ func targetUser(target bridgev2.GhostOrUserLogin) (groupme.ID, string, error) {
 	}
 }
 
-func (gc *GMClient) HandleMatrixPowerLevels(ctx context.Context, msg *bridgev2.MatrixPowerLevelChange) (bool, error) {
+func (gc *GMClient) HandleMatrixPowerLevels(ctx context.Context, msg *bridgev2.MatrixPowerLevelChange) (changed bool, err error) {
 	portalType, groupID := ParsePortalID(msg.Portal.ID)
 	if portalType != PortalTypeGroup || gc.subgroupParent(msg.Portal, groupID) != "" {
 		return false, nil
 	}
-	reject := func() (bool, error) {
-		gc.resyncGroup(groupID)
-		return false, permanentFailure(event.MessageStatusUnsupported, "GroupMe only supports making members admins")
-	}
+	defer func() {
+		if err != nil {
+			gc.resyncGroup(groupID)
+		}
+	}()
+	errUnsupported := permanentFailure(event.MessageStatusUnsupported, "GroupMe only supports making members admins")
 	if msg.UsersDefault != nil || msg.EventsDefault != nil || msg.StateDefault != nil || msg.Invite != nil ||
 		msg.Kick != nil || msg.Ban != nil || msg.Redact != nil || len(msg.Events) > 0 {
-		return reject()
+		return false, errUnsupported
 	}
 	roles := make(map[groupme.ID]string, len(msg.Users))
 	for _, plc := range msg.Users {
-		if plc.OrigLevel > adminPL || plc.NewLevel > adminPL {
-			return reject()
+		if plc.OrigLevel > adminPL || (plc.NewLevel != memberPL && plc.NewLevel != adminPL) {
+			return false, errUnsupported
 		} else if (plc.NewLevel < adminPL) == (plc.OrigLevel < adminPL) {
 			continue
 		}
@@ -93,7 +95,7 @@ func (gc *GMClient) HandleMatrixPowerLevels(ctx context.Context, msg *bridgev2.M
 			return false, err
 		}
 		roles[userID] = "user"
-		if plc.NewLevel >= adminPL {
+		if plc.NewLevel == adminPL {
 			roles[userID] = "admin"
 		}
 	}
@@ -113,6 +115,10 @@ func (gc *GMClient) HandleMatrixPowerLevels(ctx context.Context, msg *bridgev2.M
 		if _, err = gc.Client.UpdateMemberRole(ctx, groupID, member.ID, roles[member.UserID]); err != nil {
 			return false, gc.membershipError(ctx, err, "change admins")
 		}
+		delete(roles, member.UserID)
+	}
+	if len(roles) > 0 {
+		return false, permanentFailure(event.MessageStatusGenericError, "they aren't in this GroupMe group")
 	}
 	return true, nil
 }
