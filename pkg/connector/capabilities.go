@@ -34,7 +34,17 @@ var generalCaps = &bridgev2.NetworkGeneralCapabilities{
 	AggressiveUpdateInfo: false,
 	Provisioning: bridgev2.ProvisioningCapabilities{
 		ResolveIdentifier: bridgev2.ResolveIdentifierCapabilities{CreateDM: true, ContactList: true},
-		ImagePackImport:   true,
+		GroupCreation: map[string]bridgev2.GroupTypeCapabilities{
+			"group": {
+				TypeDescription: "a group chat",
+
+				Name:         bridgev2.GroupFieldCapability{Allowed: true, Required: true, MaxLength: maxGroupNameLength},
+				Avatar:       bridgev2.GroupFieldCapability{Allowed: true},
+				Topic:        bridgev2.GroupFieldCapability{Allowed: true, MaxLength: maxGroupDescriptionLength},
+				Participants: bridgev2.GroupFieldCapability{Allowed: true},
+			},
+		},
+		ImagePackImport: true,
 	},
 }
 
@@ -77,7 +87,7 @@ var fileMimes = map[string]event.CapabilitySupportLevel{
 }
 
 var roomCaps = &event.RoomFeatures{
-	ID: "fi.mau.groupme.capabilities.2026_12_08.1",
+	ID: "fi.mau.groupme.capabilities.2026_12_08.2",
 	Formatting: event.FormattingFeatureMap{
 		event.FmtUserLink: event.CapLevelFullySupported,
 	},
@@ -128,12 +138,18 @@ var roomCaps = &event.RoomFeatures{
 		event.MemberActionKick:   event.CapLevelFullySupported,
 		event.MemberActionLeave:  event.CapLevelFullySupported,
 	},
+	State: event.StateFeatureMap{
+		event.StateRoomName.Type:   {Level: event.CapLevelFullySupported},
+		event.StateRoomAvatar.Type: {Level: event.CapLevelFullySupported},
+		event.StateTopic.Type:      {Level: event.CapLevelFullySupported},
+	},
 }
 
 var subgroupRoomCaps = func() *event.RoomFeatures {
 	caps := roomCaps.Clone()
 	caps.ID += ".subgroup"
 	caps.MemberActions = nil
+	caps.State = nil
 	return caps
 }()
 
@@ -143,6 +159,7 @@ var dmRoomCaps = func() *event.RoomFeatures {
 	delete(caps.File, event.MsgFile)
 	caps.Poll = event.CapLevelUnsupported
 	caps.MemberActions = nil
+	caps.State = nil
 	caps.ReadReceipts = true
 	caps.DeleteChat = true
 	caps.BlockUser = true

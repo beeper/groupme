@@ -17,7 +17,8 @@
 | Emoji reactions | ⚠️ Push events, reconciled on reconnect | ✅ |
 | Custom reaction icons | ❌ | ❌ |
 | Polls | ✅ Active polls; reminders and results as text | ⚠️ Voting only; no creation or vote withdrawal |
-| Group name, description and avatar | ✅ | ❌ |
+| Group name, description and avatar | ✅ | ✅ Main groups; no avatar removal |
+| Group creation | N/A | ✅ Members must be GroupMe contacts |
 | Group membership | ✅ | ❌ |
 | User profiles | ✅ | ❌ |
 | History backfill and catch-up | ✅ | N/A |
