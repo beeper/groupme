@@ -25,6 +25,7 @@ import (
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/ptr"
 	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/simplevent"
 	"maunium.net/go/mautrix/event"
 
@@ -72,7 +73,23 @@ func (gc *GMClient) HandleMute(ctx context.Context, msg *bridgev2.MatrixMute) er
 	if err != nil {
 		return gc.wrapGroupMeError(err, "failed to update GroupMe mute")
 	}
+	mutedUntil := bridgev2.Unmuted
+	if msg.Content.IsMuted() {
+		mutedUntil = time.UnixMilli(msg.Content.GetMutedUntilTime().UnixMilli())
+	}
+	gc.recordUserLocal(ctx, msg.Portal, func(up *database.UserPortal) { up.MutedUntil = mutedUntil })
 	return nil
+}
+
+func (gc *GMClient) recordUserLocal(ctx context.Context, portal *bridgev2.Portal, update func(*database.UserPortal)) {
+	up, err := gc.Main.br.DB.UserPortal.GetOrCreate(ctx, gc.UserLogin.UserLogin, portal.PortalKey)
+	if err == nil {
+		update(up)
+		err = gc.Main.br.DB.UserPortal.Put(ctx, up)
+	}
+	if err != nil {
+		zerolog.Ctx(ctx).Err(err).Msg("Failed to save user portal mute and tag")
+	}
 }
 
 func (gc *GMClient) pinnedTag(conversation groupme.ID) *event.RoomTag {
@@ -107,14 +124,17 @@ func (gc *GMClient) syncPinnedChats(ctx context.Context) {
 }
 
 func (gc *GMClient) HandleRoomTag(ctx context.Context, msg *bridgev2.MatrixRoomTag) error {
+	_, pinned := msg.Content.Tags[event.RoomTagFavourite]
 	if kind, groupID := ParsePortalID(msg.Portal.ID); kind == PortalTypeGroup && gc.subgroupParent(msg.Portal, groupID) != "" {
-		return permanentFailure(event.MessageStatusUnsupported, "GroupMe topics can't be pinned")
+		if pinned {
+			return permanentFailure(event.MessageStatusUnsupported, "GroupMe topics can't be pinned")
+		}
+		return nil
 	}
 	conversation, err := gc.conversationID(msg.Portal.ID)
 	if err != nil {
 		return err
 	}
-	_, pinned := msg.Content.Tags[event.RoomTagFavourite]
 	gc.pinnedUpdateMu.Lock()
 	defer gc.pinnedUpdateMu.Unlock()
 	ids, err := gc.Client.IndexPinnedConversations(ctx)
@@ -132,6 +152,11 @@ func (gc *GMClient) HandleRoomTag(ctx context.Context, msg *bridgev2.MatrixRoomT
 		}
 	}
 	gc.setPinnedChats(ids)
+	tag := event.RoomTag("")
+	if pinned {
+		tag = event.RoomTagFavourite
+	}
+	gc.recordUserLocal(ctx, msg.Portal, func(up *database.UserPortal) { up.Tag = &tag })
 	return nil
 }
 
