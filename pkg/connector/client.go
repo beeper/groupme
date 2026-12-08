@@ -72,6 +72,10 @@ type GMClient struct {
 
 	pushedMu     sync.Mutex
 	pushedLatest map[networkid.PortalKey]groupme.ID
+
+	pinnedMu       sync.Mutex
+	pinnedChats    []groupme.ID
+	pinnedUpdateMu sync.Mutex
 }
 
 var _ bridgev2.NetworkAPI = (*GMClient)(nil)
