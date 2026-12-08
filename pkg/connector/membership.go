@@ -73,15 +73,18 @@ func (gc *GMClient) HandleMatrixPowerLevels(ctx context.Context, msg *bridgev2.M
 	if portalType != PortalTypeGroup || gc.subgroupParent(msg.Portal, groupID) != "" {
 		return false, nil
 	}
-	errUnsupported := permanentFailure(event.MessageStatusUnsupported, "GroupMe only supports making members admins")
+	reject := func() (bool, error) {
+		gc.resyncGroup(groupID)
+		return false, permanentFailure(event.MessageStatusUnsupported, "GroupMe only supports making members admins")
+	}
 	if msg.UsersDefault != nil || msg.EventsDefault != nil || msg.StateDefault != nil || msg.Invite != nil ||
 		msg.Kick != nil || msg.Ban != nil || msg.Redact != nil || len(msg.Events) > 0 {
-		return false, errUnsupported
+		return reject()
 	}
 	roles := make(map[groupme.ID]string, len(msg.Users))
 	for _, plc := range msg.Users {
 		if plc.OrigLevel > adminPL || plc.NewLevel > adminPL {
-			return false, errUnsupported
+			return reject()
 		} else if (plc.NewLevel < adminPL) == (plc.OrigLevel < adminPL) {
 			continue
 		}
