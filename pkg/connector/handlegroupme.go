@@ -18,6 +18,7 @@ package connector
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -66,7 +67,12 @@ func (gc *GMClient) HandleTextMessage(msg groupme.Message) {
 	}
 	gc.Main.br.QueueRemoteEvent(gc.UserLogin, gc.makeRemoteMessage(msg))
 	gc.subscribeToChat(gc.portalKeyForMessage(&msg).ID)
+	if msg.Event != nil && slices.Contains(roleEventTypes, msg.Event.Type) {
+		gc.resyncGroup(cmp.Or(msg.ParentID, msg.GroupID))
+	}
 }
+
+var roleEventTypes = []string{"group.role_change_admin", "group.user.role_update", "group.owner_changed", "group.type_change"}
 
 func (gc *GMClient) makeRemoteMessage(msg groupme.Message) *simplevent.Message[*groupme.Message] {
 	portalKey := gc.portalKeyForMessage(&msg)

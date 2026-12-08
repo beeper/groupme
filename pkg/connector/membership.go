@@ -16,7 +16,10 @@ import (
 	"github.com/beeper/groupme-lib"
 )
 
-var _ bridgev2.MembershipHandlingNetworkAPI = (*GMClient)(nil)
+var (
+	_ bridgev2.MembershipHandlingNetworkAPI = (*GMClient)(nil)
+	_ bridgev2.PowerLevelHandlingNetworkAPI = (*GMClient)(nil)
+)
 
 const (
 	addFailedRegionBlocked    = 428
@@ -44,21 +47,71 @@ func (gc *GMClient) HandleMatrixMembership(ctx context.Context, msg *bridgev2.Ma
 		return nil, permanentFailure(event.MessageStatusUnsupported, "manage members from the main GroupMe group, not a topic")
 	}
 
-	var userID groupme.ID
-	var name string
-	switch target := msg.Target.(type) {
-	case *bridgev2.Ghost:
-		userID, name = ParseUserID(target.ID), target.Name
-	case *bridgev2.UserLogin:
-		userID, name = groupme.ID(target.ID), target.RemoteName
-	default:
-		return nil, fmt.Errorf("unknown membership target type %T", target)
+	userID, name, err := targetUser(msg.Target)
+	if err != nil {
+		return nil, err
 	}
-
 	if msg.Type == bridgev2.Invite {
 		return nil, gc.addGroupMember(ctx, groupID, userID, cmp.Or(name, string(userID)))
 	}
 	return nil, gc.removeGroupMember(ctx, groupID, userID)
+}
+
+func targetUser(target bridgev2.GhostOrUserLogin) (groupme.ID, string, error) {
+	switch target := target.(type) {
+	case *bridgev2.Ghost:
+		return ParseUserID(target.ID), target.Name, nil
+	case *bridgev2.UserLogin:
+		return groupme.ID(target.ID), target.RemoteName, nil
+	default:
+		return "", "", fmt.Errorf("unknown membership target type %T", target)
+	}
+}
+
+func (gc *GMClient) HandleMatrixPowerLevels(ctx context.Context, msg *bridgev2.MatrixPowerLevelChange) (bool, error) {
+	portalType, groupID := ParsePortalID(msg.Portal.ID)
+	if portalType != PortalTypeGroup || gc.subgroupParent(msg.Portal, groupID) != "" {
+		return false, nil
+	}
+	errUnsupported := permanentFailure(event.MessageStatusUnsupported, "GroupMe only supports making members admins")
+	if msg.UsersDefault != nil || msg.EventsDefault != nil || msg.StateDefault != nil || msg.Invite != nil ||
+		msg.Kick != nil || msg.Ban != nil || msg.Redact != nil || len(msg.Events) > 0 {
+		return false, errUnsupported
+	}
+	roles := make(map[groupme.ID]string, len(msg.Users))
+	for _, plc := range msg.Users {
+		if plc.OrigLevel > adminPL || plc.NewLevel > adminPL {
+			return false, errUnsupported
+		} else if (plc.NewLevel < adminPL) == (plc.OrigLevel < adminPL) {
+			continue
+		}
+		userID, _, err := targetUser(plc.Target)
+		if err != nil {
+			return false, err
+		}
+		roles[userID] = "user"
+		if plc.NewLevel >= adminPL {
+			roles[userID] = "admin"
+		}
+	}
+	if len(roles) == 0 {
+		return false, nil
+	}
+	group, err := gc.Client.ShowGroup(ctx, groupID)
+	if err != nil {
+		return false, gc.membershipError(ctx, err, "change admins")
+	} else if group == nil {
+		return false, fmt.Errorf("GroupMe returned no group metadata")
+	}
+	for _, member := range group.Members {
+		if member == nil || roles[member.UserID] == "" {
+			continue
+		}
+		if _, err = gc.Client.UpdateMemberRole(ctx, groupID, member.ID, roles[member.UserID]); err != nil {
+			return false, gc.membershipError(ctx, err, "change admins")
+		}
+	}
+	return true, nil
 }
 
 func (gc *GMClient) addGroupMember(ctx context.Context, groupID, userID groupme.ID, name string) error {

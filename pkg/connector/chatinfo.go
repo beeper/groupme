@@ -28,6 +28,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
+	"maunium.net/go/mautrix/event"
 
 	"github.com/beeper/groupme-lib"
 
@@ -214,6 +215,13 @@ func memberPowerLevel(roles []string) int {
 	return memberPL
 }
 
+func sendPowerLevel(groupType string) int {
+	if groupType == "announcement" {
+		return adminPL
+	}
+	return memberPL
+}
+
 func (gc *GMClient) groupChatInfo(ctx context.Context, portal *bridgev2.Portal, group *groupme.Group) *bridgev2.ChatInfo {
 	invitePL := adminPL
 	if group.Type == "private" {
@@ -223,10 +231,18 @@ func (gc *GMClient) groupChatInfo(ctx context.Context, portal *bridgev2.Portal, 
 		IsFull:    true,
 		MemberMap: make(bridgev2.ChatMemberMap, len(group.Members)),
 		PowerLevels: &bridgev2.PowerLevelOverrides{
-			Invite:       ptr.Ptr(invitePL),
-			Kick:         ptr.Ptr(adminPL),
-			Ban:          ptr.Ptr(unsupportedPL),
-			StateDefault: ptr.Ptr(unsupportedPL),
+			EventsDefault: ptr.Ptr(sendPowerLevel(group.Type)),
+			Invite:        ptr.Ptr(invitePL),
+			Kick:          ptr.Ptr(adminPL),
+			Ban:           ptr.Ptr(unsupportedPL),
+			StateDefault:  ptr.Ptr(unsupportedPL),
+			Events: map[event.Type]int{
+				event.StatePowerLevels:          ownerPL,
+				event.EventEncrypted:            memberPL,
+				event.EventReaction:             memberPL,
+				event.EventRedaction:            memberPL,
+				event.EventUnstablePollResponse: memberPL,
+			},
 		},
 	}
 	for _, m := range group.Members {
