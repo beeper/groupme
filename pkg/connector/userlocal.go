@@ -82,12 +82,9 @@ func (gc *GMClient) HandleMute(ctx context.Context, msg *bridgev2.MatrixMute) er
 }
 
 func (gc *GMClient) recordUserLocal(ctx context.Context, portal *bridgev2.Portal, update func(*database.UserPortal)) {
-	up, err := gc.Main.br.DB.UserPortal.GetOrCreate(ctx, gc.UserLogin.UserLogin, portal.PortalKey)
-	if err == nil {
-		update(up)
-		err = gc.Main.br.DB.UserPortal.Put(ctx, up)
-	}
-	if err != nil {
+	up := database.UserPortalFor(gc.UserLogin.UserLogin, portal.PortalKey)
+	update(up)
+	if err := gc.Main.br.DB.UserPortal.Put(ctx, up); err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to save user portal mute and tag")
 	}
 }
