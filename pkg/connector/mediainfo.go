@@ -99,7 +99,50 @@ func visibleText(msg *groupme.Message) string {
 	}) {
 		return ""
 	}
+	if link := calendarEventLink(msg); link != "" && !strings.Contains(text, link) {
+		text = strings.TrimRightFunc(text, unicode.IsSpace) + "\n" + link
+	}
 	return text
+}
+
+func calendarEventLink(msg *groupme.Message) string {
+	if msg.Event == nil || msg.Event.Type != "calendar.event.created" {
+		return ""
+	}
+	var data struct {
+		URL string `json:"url"`
+	}
+	if json.Unmarshal(msg.Event.Data, &data) != nil || !strings.HasPrefix(data.URL, "https://") {
+		return ""
+	}
+	return data.URL
+}
+
+func albumAttachments(msg *groupme.Message) []*groupme.Attachment {
+	if msg.Event == nil || msg.Event.Type != "gallery.album.add.media" {
+		return nil
+	}
+	var data struct {
+		Album struct {
+			MediaTypes []string `json:"media_types"`
+			MediaURLs  []string `json:"media_urls"`
+		} `json:"album"`
+	}
+	if json.Unmarshal(msg.Event.Data, &data) != nil {
+		return nil
+	}
+	var atts []*groupme.Attachment
+	for i, mediaURL := range data.Album.MediaURLs {
+		if mediaURL == "" {
+			continue
+		}
+		attType := groupme.Image
+		if i < len(data.Album.MediaTypes) && data.Album.MediaTypes[i] == "video" {
+			attType = groupme.Video
+		}
+		atts = append(atts, &groupme.Attachment{Type: attType, URL: mediaURL})
+	}
+	return atts
 }
 
 // Matrix voice waveforms range from 0 to 1024; GroupMe peaks from 0 to 1.
