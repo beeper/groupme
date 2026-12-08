@@ -28,7 +28,6 @@ import (
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
-	"maunium.net/go/mautrix/event"
 
 	"github.com/beeper/groupme-lib"
 
@@ -224,15 +223,10 @@ func (gc *GMClient) groupChatInfo(ctx context.Context, portal *bridgev2.Portal, 
 		IsFull:    true,
 		MemberMap: make(bridgev2.ChatMemberMap, len(group.Members)),
 		PowerLevels: &bridgev2.PowerLevelOverrides{
-			Invite: ptr.Ptr(invitePL),
-			Kick:   ptr.Ptr(adminPL),
-			Ban:    ptr.Ptr(unsupportedPL),
-			Events: map[event.Type]int{
-				event.StatePowerLevels: unsupportedPL,
-				event.StateRoomName:    unsupportedPL,
-				event.StateRoomAvatar:  unsupportedPL,
-				event.StateTopic:       unsupportedPL,
-			},
+			Invite:       ptr.Ptr(invitePL),
+			Kick:         ptr.Ptr(adminPL),
+			Ban:          ptr.Ptr(unsupportedPL),
+			StateDefault: ptr.Ptr(unsupportedPL),
 		},
 	}
 	for _, m := range group.Members {
