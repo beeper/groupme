@@ -223,21 +223,24 @@ func sendPowerLevel(groupType string) int {
 }
 
 func (gc *GMClient) groupChatInfo(ctx context.Context, portal *bridgev2.Portal, group *groupme.Group) *bridgev2.ChatInfo {
-	invitePL := adminPL
+	editPL := adminPL
 	if group.Type == "private" {
-		invitePL = memberPL
+		editPL = memberPL
 	}
 	members := &bridgev2.ChatMemberList{
 		IsFull:    true,
 		MemberMap: make(bridgev2.ChatMemberMap, len(group.Members)),
 		PowerLevels: &bridgev2.PowerLevelOverrides{
 			EventsDefault: ptr.Ptr(sendPowerLevel(group.Type)),
-			Invite:        ptr.Ptr(invitePL),
+			Invite:        ptr.Ptr(editPL),
 			Kick:          ptr.Ptr(adminPL),
 			Ban:           ptr.Ptr(unsupportedPL),
 			StateDefault:  ptr.Ptr(unsupportedPL),
 			Events: map[event.Type]int{
 				event.StatePowerLevels:          ownerPL,
+				event.StateRoomName:             editPL,
+				event.StateRoomAvatar:           editPL,
+				event.StateTopic:                editPL,
 				event.EventEncrypted:            memberPL,
 				event.EventReaction:             memberPL,
 				event.EventRedaction:            memberPL,
