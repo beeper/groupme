@@ -245,6 +245,8 @@ func (gc *GMClient) runSession(ctx context.Context) {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	userChannel := groupme.UserChannel(me.ID)
+	var tokenInfo sync.WaitGroup
+	tokenInfo.Go(func() { gc.logAccessToken(ctx) })
 	var reactionRefreshes sync.WaitGroup
 	sub := groupme.NewPushSubscription(ctx)
 	sub.SetLogger(gc.UserLogin.Log.With().Str("component", "groupme push").Logger())
@@ -310,6 +312,25 @@ func (gc *GMClient) runSession(ctx context.Context) {
 	gc.pushMu.Unlock()
 	sub.Wait()
 	reactionRefreshes.Wait()
+	tokenInfo.Wait()
+}
+
+func (gc *GMClient) logAccessToken(ctx context.Context) {
+	current, total, err := groupmeext.CurrentAccessToken(ctx, gc.Meta.Token)
+	if err != nil {
+		if ctx.Err() == nil {
+			gc.UserLogin.Log.Warn().Err(err).Msg("Failed to look up GroupMe access token")
+		}
+		return
+	} else if current == nil {
+		gc.UserLogin.Log.Warn().Int("token_count", total).Msg("GroupMe access token list has no current token")
+		return
+	}
+	evt := gc.UserLogin.Log.Info().Str("app_id", current.AppID).Int("token_count", total)
+	if !current.CreatedAt.IsZero() {
+		evt = evt.Time("created_at", current.CreatedAt).Dur("age", time.Since(current.CreatedAt))
+	}
+	evt.Msg("GroupMe access token info")
 }
 
 func (gc *GMClient) syncRemoteProfile(ctx context.Context, me *groupme.User) {

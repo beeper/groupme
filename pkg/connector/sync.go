@@ -30,6 +30,8 @@ import (
 	"maunium.net/go/mautrix/bridgev2/simplevent"
 
 	"github.com/beeper/groupme-lib"
+
+	"github.com/beeper/groupme/pkg/groupmeext"
 )
 
 const (
@@ -41,9 +43,12 @@ const (
 )
 
 type nativeChat struct {
-	portalKey networkid.PortalKey
-	latestID  groupme.ID
-	dmPartner *groupme.User
+	portalKey    networkid.PortalKey
+	kind         string
+	latestID     groupme.ID
+	latestAt     groupme.Timestamp
+	latestSender groupme.ID
+	dmPartner    *groupme.User
 }
 
 func (gc *GMClient) listChats(ctx context.Context) ([]nativeChat, error) {
@@ -60,7 +65,12 @@ func (gc *GMClient) listChats(ctx context.Context) ([]nativeChat, error) {
 		if group == nil || len(group.ID) == 0 {
 			continue
 		}
-		chats = append(chats, nativeChat{portalKey: gc.portalKeyForGroup(group.ID), latestID: group.Messages.LastMessageID})
+		chats = append(chats, nativeChat{
+			portalKey: gc.portalKeyForGroup(group.ID),
+			kind:      "group",
+			latestID:  group.Messages.LastMessageID,
+			latestAt:  group.Messages.LastMessageCreatedAt,
+		})
 		if group.ChildrenCount > 0 {
 			chats = append(chats, gc.listSubgroups(ctx, group.ID)...)
 		}
@@ -77,11 +87,11 @@ func (gc *GMClient) listChats(ctx context.Context) ([]nativeChat, error) {
 		if dm == nil || len(dm.OtherUser.ID) == 0 {
 			continue
 		}
-		var latestID groupme.ID
+		chat := nativeChat{portalKey: gc.portalKeyForDM(dm.OtherUser.ID), kind: "dm", dmPartner: &dm.OtherUser}
 		if dm.LastMessage != nil {
-			latestID = dm.LastMessage.ID
+			chat.latestID, chat.latestAt, chat.latestSender = dm.LastMessage.ID, dm.LastMessage.CreatedAt, dm.LastMessage.SenderID
 		}
-		chats = append(chats, nativeChat{portalKey: gc.portalKeyForDM(dm.OtherUser.ID), latestID: latestID, dmPartner: &dm.OtherUser})
+		chats = append(chats, chat)
 	}
 	return chats, nil
 }
@@ -195,15 +205,26 @@ func (gc *GMClient) checkMissedMessages(ctx context.Context, caughtUp []nativeCh
 			}
 			resynced[chat.portalKey] = chat.latestID
 			missed = true
-			ready, held, lastPush := gc.userChannelStatus()
+			status := gc.userChannelStatus()
 			gc.Main.br.QueueRemoteEvent(gc.UserLogin, gc.chatResync(chat, func(ctx context.Context, latest *database.Message) (bool, error) {
 				needed, err := gc.chatNeedsBackfill(ctx, chat, latest)
 				if needed {
-					zerolog.Ctx(ctx).Warn().
-						Bool("user_channel_ready", ready).
-						Int("user_channel_held", held).
-						Time("user_channel_last_push", lastPush).
-						Msg("Newest GroupMe message did not arrive over push, backfilling")
+					evt := zerolog.Ctx(ctx).Warn().
+						Bool("user_channel_ready", status.Ready).
+						Int("user_channel_held", status.Held).
+						Time("user_channel_last_push", status.LastPush).
+						Time("user_channel_subscribed_at", status.Subscribed).
+						Any("user_channel_push_counts", status.PushCounts).
+						Time("user_channel_last_echo", status.LastEcho).
+						Bool("subscribe_sent_timestamp", status.SendsTimestamp).
+						Str("chat_kind", chat.kind)
+					if chat.latestAt != 0 {
+						evt = evt.Dur("missed_message_age", time.Since(chat.latestAt.ToTime()))
+					}
+					if chat.latestSender != "" {
+						evt = evt.Bool("missed_message_from_me", string(chat.latestSender) == gc.Meta.GMID)
+					}
+					evt.Msg("Newest GroupMe message did not arrive over push, backfilling")
 				}
 				return needed, err
 			}))
@@ -211,14 +232,17 @@ func (gc *GMClient) checkMissedMessages(ctx context.Context, caughtUp []nativeCh
 		if !missed {
 			continue
 		}
-		ready, held, lastPush := gc.userChannelStatus()
-		if missedAt.IsZero() || !ready || held > 0 || !lastPush.Before(missedAt) || !gc.allowSilentChannelReconnect() {
+		status := gc.userChannelStatus()
+		if missedAt.IsZero() || !status.Ready || status.Held > 0 || !status.LastPush.Before(missedAt) || !gc.allowSilentChannelReconnect() {
 			missedAt = time.Now()
 			continue
 		}
 		zerolog.Ctx(ctx).Warn().
-			Time("user_channel_last_push", lastPush).
+			Time("user_channel_last_push", status.LastPush).
 			Time("first_missed_at", missedAt).
+			Any("user_channel_push_counts", status.PushCounts).
+			Time("user_channel_last_echo", status.LastEcho).
+			Bool("subscribe_sent_timestamp", status.SendsTimestamp).
 			Msg("GroupMe user channel pushed no messages since an earlier missed message, reconnecting")
 		gc.reconnectPush(fmt.Errorf("user channel pushed no messages since %s", missedAt.UTC().Format(time.RFC3339)))
 		return
@@ -240,16 +264,17 @@ func (gc *GMClient) reconnectPush(reason error) {
 	transport := gc.pushTransport
 	gc.pushMu.Unlock()
 	if transport != nil {
+		transport.SetSubscribeTimestamp(false)
 		transport.Reconnect(reason)
 	}
 }
 
-func (gc *GMClient) userChannelStatus() (ready bool, held int, lastPush time.Time) {
+func (gc *GMClient) userChannelStatus() groupmeext.ChannelStatus {
 	gc.pushMu.Lock()
 	transport := gc.pushTransport
 	gc.pushMu.Unlock()
 	if transport == nil {
-		return false, 0, time.Time{}
+		return groupmeext.ChannelStatus{}
 	}
 	return transport.ChannelStatus(groupme.UserChannel(groupme.ID(gc.Meta.GMID)))
 }

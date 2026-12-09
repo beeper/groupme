@@ -48,11 +48,7 @@ func RegisterFCMPush(ctx context.Context, accessToken, pushToken string) error {
 	req.Header.Set("Content-Type", "application/json; charset=UTF-8")
 	resp, err := pushHTTPClient.Do(req)
 	if err != nil {
-		var urlErr *url.Error
-		for errors.As(err, &urlErr) {
-			err = urlErr.Err
-		}
-		return fmt.Errorf("GroupMe push registration failed: %w", err)
+		return fmt.Errorf("GroupMe push registration failed: %w", stripURLError(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
@@ -70,4 +66,12 @@ func RegisterFCMPush(ctx context.Context, accessToken, pushToken string) error {
 		return fmt.Errorf("GroupMe push registration response does not match the requested registration")
 	}
 	return nil
+}
+
+func stripURLError(err error) error {
+	var urlErr *url.Error
+	for errors.As(err, &urlErr) {
+		err = urlErr.Err
+	}
+	return err
 }

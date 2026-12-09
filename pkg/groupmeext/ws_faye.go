@@ -22,7 +22,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -65,7 +67,9 @@ type bayeuxMessage struct {
 }
 
 type bayeuxAdvice struct {
-	Reconnect string `json:"reconnect,omitempty"`
+	Reconnect string  `json:"reconnect,omitempty"`
+	Interval  float64 `json:"interval,omitempty"`
+	Timeout   float64 `json:"timeout,omitempty"`
 }
 
 // Adapt native messages to the GroupMe library's push dispatcher.
@@ -108,6 +112,9 @@ type WSFayeClient struct {
 	subs        map[string]*pushSubscription
 	echoes      chan string
 	reconnect   chan error
+	lastEcho    time.Time
+
+	omitSubscribeTimestamp atomic.Bool
 
 	pendingMu sync.Mutex
 	pending   map[string]chan *bayeuxMessage
@@ -124,6 +131,8 @@ type pushSubscription struct {
 	requested   bool
 	held        []*bayeuxMessage
 	lastPush    time.Time
+	subscribed  time.Time
+	pushCounts  map[string]int
 }
 
 var _ groupme.FayeClient = (*WSFayeClient)(nil)
@@ -227,8 +236,15 @@ func (c *WSFayeClient) handleIncoming(ctx context.Context, m *bayeuxMessage) {
 
 	c.mu.Lock()
 	sub, ok := c.subs[m.Chan]
-	if ok && m.MsgData["type"] != "ping" {
-		sub.lastPush = time.Now()
+	if ok {
+		pushType, _ := m.MsgData["type"].(string)
+		if pushType != "ping" {
+			sub.lastPush = time.Now()
+		}
+		if sub.pushCounts == nil {
+			sub.pushCounts = map[string]int{}
+		}
+		sub.pushCounts[pushType]++
 	}
 	held := ok && !sub.ready
 	if held {
@@ -247,13 +263,43 @@ func (c *WSFayeClient) handleIncoming(ctx context.Context, m *bayeuxMessage) {
 	c.deliver(ctx, sub, m)
 }
 
-func (c *WSFayeClient) ChannelStatus(channel string) (ready bool, held int, lastPush time.Time) {
+type ChannelStatus struct {
+	Ready          bool
+	Held           int
+	LastPush       time.Time
+	Subscribed     time.Time
+	PushCounts     map[string]int
+	LastEcho       time.Time
+	SendsTimestamp bool
+}
+
+func (c *WSFayeClient) ChannelStatus(channel string) ChannelStatus {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	status := ChannelStatus{LastEcho: c.lastEcho, SendsTimestamp: !c.omitSubscribeTimestamp.Load()}
 	if sub := c.subs[channel]; sub != nil {
-		return sub.ready, len(sub.held), sub.lastPush
+		status.Ready, status.Held, status.LastPush, status.Subscribed = sub.ready, len(sub.held), sub.lastPush, sub.subscribed
+		status.PushCounts = maps.Clone(sub.pushCounts)
 	}
-	return false, 0, time.Time{}
+	return status
+}
+
+func (c *WSFayeClient) SetSubscribeTimestamp(send bool) {
+	c.omitSubscribeTimestamp.Store(!send)
+}
+
+func extKeys(ext map[string]interface{}) []string {
+	return slices.Sorted(maps.Keys(ext))
+}
+
+func logReply(e *zerolog.Event, resp *bayeuxMessage) *zerolog.Event {
+	e = e.Strs("ext_keys", extKeys(resp.MsgExt)).Str("error", resp.MsgError)
+	if resp.MsgAdvice != nil {
+		e = e.Str("advice_reconnect", resp.MsgAdvice.Reconnect).
+			Float64("advice_interval", resp.MsgAdvice.Interval).
+			Float64("advice_timeout", resp.MsgAdvice.Timeout)
+	}
+	return e
 }
 
 func (c *WSFayeClient) deliver(ctx context.Context, sub *pushSubscription, m *bayeuxMessage) {
@@ -334,6 +380,9 @@ func (c *WSFayeClient) handshake(ctx context.Context, conn *websocket.Conn) erro
 	if err != nil {
 		return err
 	}
+	logReply(c.log.Debug(), resp).
+		Strs("connection_types", resp.SupportedConnectionTypes).
+		Msg("GroupMe push handshake succeeded")
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.clientID = resp.ClientID
@@ -349,7 +398,7 @@ func (c *WSFayeClient) subscribeLocked(channel string) {
 	if c.clientID == "" || sub.subscribing {
 		return
 	}
-	sub.subscribing = true
+	sub.subscribing, sub.pushCounts = true, nil
 	ctx, conn, clientID, workers := c.connCtx, c.conn, c.clientID, c.connWorkers
 	workers.Add(1)
 	go func() {
@@ -371,9 +420,16 @@ func (c *WSFayeClient) subscribe(ctx context.Context, conn *websocket.Conn, clie
 	for delay := subscribeRetryMin; ; delay = min(delay*2, subscribeRetryMax) {
 		msg := &bayeuxMessage{Chan: metaSubscribe, ClientID: clientID, Subscription: channel}
 		msg.Ext()["access_token"] = sub.token
-		msg.Ext()["timestamp"] = time.Now().Unix()
-		_, err := c.request(ctx, conn, msg)
+		sendTimestamp := !c.omitSubscribeTimestamp.Load()
+		if sendTimestamp {
+			msg.Ext()["timestamp"] = time.Now().Unix()
+		}
+		resp, err := c.request(ctx, conn, msg)
 		if err == nil {
+			logReply(c.log.Debug(), resp).
+				Str("channel", channel).
+				Bool("sent_timestamp", sendTimestamp).
+				Msg("Subscribed to GroupMe push channel")
 			break
 		}
 		c.mu.Lock()
@@ -406,7 +462,11 @@ func (c *WSFayeClient) subscribe(ctx context.Context, conn *websocket.Conn, clie
 			return
 		}
 	}
-	c.log.Debug().Str("channel", channel).Msg("Subscribed to GroupMe push channel")
+	c.mu.Lock()
+	if c.isCurrent(conn, channel, sub) {
+		sub.subscribed = time.Now()
+	}
+	c.mu.Unlock()
 
 	if c.onSubscribed != nil {
 		c.onSubscribed(ctx, channel)
@@ -492,6 +552,9 @@ func (c *WSFayeClient) takeEcho(m *bayeuxMessage) bool {
 	}
 	c.mu.Lock()
 	echoes, own := c.echoes, c.clientID != "" && strings.HasPrefix(id, c.clientID+":")
+	if own {
+		c.lastEcho = time.Now()
+	}
 	c.mu.Unlock()
 	if !own {
 		return false
