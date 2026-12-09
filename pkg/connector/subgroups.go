@@ -73,7 +73,12 @@ func (gc *GMClient) listSubgroups(ctx context.Context, parentID groupme.ID) []na
 			continue
 		}
 		gc.setSubgroupParent(sub.ID, parentID)
-		chats = append(chats, nativeChat{portalKey: gc.portalKeyForGroup(sub.ID), latestID: sub.Messages.LastMessageID})
+		chats = append(chats, nativeChat{
+			portalKey: gc.portalKeyForGroup(sub.ID),
+			kind:      "subgroup",
+			latestID:  sub.Messages.LastMessageID,
+			latestAt:  sub.Messages.LastMessageCreatedAt,
+		})
 	}
 	return chats
 }
