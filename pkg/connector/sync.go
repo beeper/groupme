@@ -170,6 +170,7 @@ func (gc *GMClient) checkMissedMessages(ctx context.Context, caughtUp []nativeCh
 	for _, chat := range caughtUp {
 		resynced[chat.portalKey] = chat.latestID
 	}
+	var missedAt time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -233,17 +234,22 @@ func (gc *GMClient) checkMissedMessages(ctx context.Context, caughtUp []nativeCh
 			continue
 		}
 		status := gc.userChannelStatus()
-		if !status.Ready || status.Held > 0 || !status.LastPush.Before(status.Subscribed) || !gc.allowSilentChannelReconnect() {
+		silentSince := status.Subscribed
+		if !status.LastPush.Before(silentSince) {
+			silentSince = missedAt
+		}
+		if silentSince.IsZero() || !status.Ready || status.Held > 0 || !status.LastPush.Before(silentSince) || !gc.allowSilentChannelReconnect() {
+			missedAt = time.Now()
 			continue
 		}
 		zerolog.Ctx(ctx).Warn().
 			Time("user_channel_last_push", status.LastPush).
-			Time("user_channel_subscribed_at", status.Subscribed).
+			Time("user_channel_silent_since", silentSince).
 			Any("user_channel_push_counts", status.PushCounts).
 			Time("user_channel_last_echo", status.LastEcho).
 			Bool("subscribe_sent_timestamp", status.SendsTimestamp).
-			Msg("GroupMe user channel pushed nothing since it subscribed, reconnecting")
-		gc.reconnectPush(fmt.Errorf("user channel pushed nothing since it subscribed at %s", status.Subscribed.UTC().Format(time.RFC3339)))
+			Msg("GroupMe user channel pushed no messages while messages were missed, reconnecting")
+		gc.reconnectPush(fmt.Errorf("user channel pushed no messages since %s", silentSince.UTC().Format(time.RFC3339)))
 		return
 	}
 }
