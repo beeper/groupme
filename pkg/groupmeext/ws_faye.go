@@ -439,6 +439,11 @@ func (c *WSFayeClient) subscribe(ctx context.Context, conn *websocket.Conn, clie
 		if ctx.Err() != nil || !current {
 			return
 		}
+		if !sendTimestamp && IsRejected(err) {
+			c.SetSubscribeTimestamp(true)
+			c.log.Warn().Err(err).Str("channel", channel).Msg("GroupMe rejected push subscribe without timestamp, retrying with it")
+			continue
+		}
 		if c.onSubscribeFailed != nil && c.onSubscribeFailed(ctx, channel, err) {
 			c.mu.Lock()
 			current = c.isCurrent(conn, channel, sub)
