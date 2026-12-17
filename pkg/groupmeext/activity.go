@@ -39,9 +39,22 @@ type ReadCheckpoint struct {
 	LastReadMessageID groupme.ID `json:"last_read_message_id"`
 }
 
-var activityHTTPClient = &http.Client{Timeout: 30 * time.Second}
+// NewLoginTransport returns a connection pool for one login, so requests from
+// different accounts never share a connection. A replaced http.DefaultTransport
+// is used as is, since it can't be cloned.
+func NewLoginTransport() http.RoundTripper {
+	if transport, ok := http.DefaultTransport.(*http.Transport); ok {
+		return transport.Clone()
+	}
+	return http.DefaultTransport
+}
 
-func activityRequest(ctx context.Context, token, method, path string, body, result any) error {
+// NewActivityHTTPClient returns a client for one login's api.groupme.com requests.
+func NewActivityHTTPClient(transport http.RoundTripper) *http.Client {
+	return &http.Client{Transport: transport, Timeout: 30 * time.Second}
+}
+
+func activityRequest(ctx context.Context, hc *http.Client, token, method, path string, body, result any) error {
 	var data []byte
 	var err error
 	if body != nil {
@@ -58,7 +71,7 @@ func activityRequest(ctx context.Context, token, method, path string, body, resu
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := activityHTTPClient.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return mediaError(err)
 	}
@@ -76,7 +89,7 @@ func activityRequest(ctx context.Context, token, method, path string, body, resu
 
 // EditMessage follows the web client's group and DM PUT contracts (2026-10-13).
 // For DMs chatID is the other user, not the canonical conversation ID.
-func EditMessage(ctx context.Context, token string, isDM bool, chatID, messageID groupme.ID, content MessageContent) (*EditedMessage, error) {
+func EditMessage(ctx context.Context, hc *http.Client, token string, isDM bool, chatID, messageID groupme.ID, content MessageContent) (*EditedMessage, error) {
 	kind := "groups"
 	if isDM {
 		kind = "direct_messages"
@@ -89,7 +102,7 @@ func EditMessage(ctx context.Context, token string, isDM bool, chatID, messageID
 			Message EditedMessage `json:"message"`
 		} `json:"response"`
 	}
-	err := activityRequest(ctx, token, http.MethodPut, "/v4/"+kind+"/"+url.PathEscape(string(chatID))+"/messages/"+url.PathEscape(string(messageID)), content, &resp)
+	err := activityRequest(ctx, hc, token, http.MethodPut, "/v4/"+kind+"/"+url.PathEscape(string(chatID))+"/messages/"+url.PathEscape(string(messageID)), content, &resp)
 	if err != nil {
 		return nil, err
 	}
@@ -99,35 +112,35 @@ func EditMessage(ctx context.Context, token string, isDM bool, chatID, messageID
 	return &resp.Response.Message, nil
 }
 
-func GetReadCheckpoints(ctx context.Context, token string) ([]ReadCheckpoint, error) {
+func GetReadCheckpoints(ctx context.Context, hc *http.Client, token string) ([]ReadCheckpoint, error) {
 	var resp struct {
 		Response struct {
 			Receipts []ReadCheckpoint `json:"receipts"`
 		} `json:"response"`
 	}
-	err := activityRequest(ctx, token, http.MethodGet, "/v4/read_receipts", nil, &resp)
+	err := activityRequest(ctx, hc, token, http.MethodGet, "/v4/read_receipts", nil, &resp)
 	return resp.Response.Receipts, err
 }
 
 // MarkRead updates the account's unread checkpoint. The v4 route encodes '+',
 // whereas the peer-visible v3 DM receipt below requires a literal '+'.
-func MarkRead(ctx context.Context, token string, conversationID, messageID groupme.ID) error {
+func MarkRead(ctx context.Context, hc *http.Client, token string, conversationID, messageID groupme.ID) error {
 	path := strings.ReplaceAll(url.PathEscape(string(conversationID)), "+", "%2B")
-	return activityRequest(ctx, token, http.MethodPost, "/v4/read_receipts/"+path, struct {
+	return activityRequest(ctx, hc, token, http.MethodPost, "/v4/read_receipts/"+path, struct {
 		ID groupme.ID `json:"last_read_message_id"`
 	}{messageID}, nil)
 }
 
-func SendDMReadReceipt(ctx context.Context, token string, conversationID groupme.ID) error {
-	return activityRequest(ctx, token, http.MethodPost, "/v3/conversations/"+url.PathEscape(string(conversationID))+"/read_receipt", nil, nil)
+func SendDMReadReceipt(ctx context.Context, hc *http.Client, token string, conversationID groupme.ID) error {
+	return activityRequest(ctx, hc, token, http.MethodPost, "/v3/conversations/"+url.PathEscape(string(conversationID))+"/read_receipt", nil, nil)
 }
 
 // DeleteDM removes this account's conversation using Web's Delete chat action.
 // It is separate from clearing history, blocking the peer, or leaving a group.
-func DeleteDM(ctx context.Context, token string, conversationID groupme.ID) error {
-	return activityRequest(ctx, token, http.MethodDelete, "/v3/chats/"+url.PathEscape(string(conversationID)), nil, nil)
+func DeleteDM(ctx context.Context, hc *http.Client, token string, conversationID groupme.ID) error {
+	return activityRequest(ctx, hc, token, http.MethodDelete, "/v3/chats/"+url.PathEscape(string(conversationID)), nil, nil)
 }
 
-func DeleteMessage(ctx context.Context, token string, conversationID, messageID groupme.ID) error {
-	return activityRequest(ctx, token, http.MethodDelete, "/v3/conversations/"+url.PathEscape(string(conversationID))+"/messages/"+url.PathEscape(string(messageID)), nil, nil)
+func DeleteMessage(ctx context.Context, hc *http.Client, token string, conversationID, messageID groupme.ID) error {
+	return activityRequest(ctx, hc, token, http.MethodDelete, "/v3/conversations/"+url.PathEscape(string(conversationID))+"/messages/"+url.PathEscape(string(messageID)), nil, nil)
 }

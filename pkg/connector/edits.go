@@ -123,7 +123,7 @@ func (gc *GMClient) HandleMatrixEdit(ctx context.Context, msg *bridgev2.MatrixEd
 	if mentions != nil {
 		content.Attachments = append(content.Attachments, mentions)
 	}
-	updated, err := groupmeext.EditMessage(ctx, gc.Meta.Token, kind == PortalTypeDM, chatID, ParseMessageID(target.ID), content)
+	updated, err := groupmeext.EditMessage(ctx, gc.activityHTTP, gc.Meta.Token, kind == PortalTypeDM, chatID, ParseMessageID(target.ID), content)
 	if err != nil {
 		return gc.wrapGroupMeError(err, "failed to edit message")
 	}

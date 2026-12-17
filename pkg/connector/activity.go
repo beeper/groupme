@@ -94,7 +94,7 @@ func (gc *GMClient) HandleMatrixReadReceipt(ctx context.Context, msg *bridgev2.M
 	if err != nil {
 		return err
 	}
-	if err = groupmeext.MarkRead(ctx, gc.Meta.Token, conversation, ParseMessageID(target.ID)); err != nil {
+	if err = groupmeext.MarkRead(ctx, gc.activityHTTP, gc.Meta.Token, conversation, ParseMessageID(target.ID)); err != nil {
 		return gc.wrapGroupMeError(err, "failed to mark as read")
 	}
 	gc.recordReadCheckpoint(conversation, ParseMessageID(target.ID))
@@ -102,7 +102,7 @@ func (gc *GMClient) HandleMatrixReadReceipt(ctx context.Context, msg *bridgev2.M
 	// bridgev2 invokes this for public m.read only. Implicit receipts from
 	// sending a message update our checkpoint without publishing a seen event.
 	if kind, _ := ParsePortalID(msg.Portal.ID); kind == PortalTypeDM && !msg.Implicit {
-		if err = groupmeext.SendDMReadReceipt(ctx, gc.Meta.Token, conversation); err != nil {
+		if err = groupmeext.SendDMReadReceipt(ctx, gc.activityHTTP, gc.Meta.Token, conversation); err != nil {
 			return gc.wrapGroupMeError(err, "failed to send read receipt")
 		}
 	}
@@ -123,7 +123,7 @@ func (gc *GMClient) readCheckpointEvent(receipt groupmeext.ReadCheckpoint, dedup
 }
 
 func (gc *GMClient) loadReadCheckpoints(ctx context.Context) {
-	receipts, err := groupmeext.GetReadCheckpoints(ctx, gc.Meta.Token)
+	receipts, err := groupmeext.GetReadCheckpoints(ctx, gc.activityHTTP, gc.Meta.Token)
 	if err != nil {
 		gc.UserLogin.Log.Warn().Err(err).Msg("Failed to load GroupMe read checkpoints for backfill")
 		return
@@ -175,7 +175,7 @@ func (gc *GMClient) readCheckpointBehind(portalID networkid.PortalID, newest gro
 }
 
 func (gc *GMClient) syncReadCheckpoints(ctx context.Context) {
-	receipts, err := groupmeext.GetReadCheckpoints(ctx, gc.Meta.Token)
+	receipts, err := groupmeext.GetReadCheckpoints(ctx, gc.activityHTTP, gc.Meta.Token)
 	if err != nil {
 		gc.UserLogin.Log.Warn().Err(err).Msg("Failed to sync GroupMe read checkpoints")
 		return

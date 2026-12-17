@@ -360,7 +360,7 @@ func (gc *GMClient) HandleMatrixAcceptMessageRequest(ctx context.Context, msg *b
 		return permanentFailure(event.MessageStatusUnsupported, "GroupMe message requests are only supported in DMs")
 	}
 	conversationID := DMConversationID(groupme.ID(gc.Meta.GMID), otherUser)
-	if err := groupmeext.ApproveChat(ctx, gc.Meta.Token, string(conversationID)); err != nil {
+	if err := groupmeext.ApproveChat(ctx, gc.activityHTTP, gc.Meta.Token, string(conversationID)); err != nil {
 		return gc.wrapGroupMeError(err, "failed to accept message request")
 	}
 	return nil

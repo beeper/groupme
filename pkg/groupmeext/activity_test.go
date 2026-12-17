@@ -12,27 +12,26 @@ import (
 // The paths, methods, and envelope shapes below were captured from GroupMe Web
 // on 2026-10-13. In particular, the two receipt routes encode '+' differently.
 func TestNativeActivityRequests(t *testing.T) {
-	previous := activityHTTPClient
-	t.Cleanup(func() { activityHTTPClient = previous })
+	var client *http.Client
 	tests := []struct {
 		name, method, path, body, response string
 		call                               func() error
 	}{
 		{"group edit", "PUT", "/v4/groups/88/messages/123", `{"text":"edited","attachments":[]}`, `{"response":{"message":{"id":"123","updated_at":1791916613}}}`, func() error {
-			_, err := EditMessage(context.Background(), "test-token", false, "88", "123", MessageContent{Text: "edited"})
+			_, err := EditMessage(context.Background(), client, "test-token", false, "88", "123", MessageContent{Text: "edited"})
 			return err
 		}},
 		{"DM edit", "PUT", "/v4/direct_messages/20/messages/123", `{"text":"edited","attachments":[]}`, `{"response":{"message":{"id":"123","updated_at":1791916613}}}`, func() error {
-			_, err := EditMessage(context.Background(), "test-token", true, "20", "123", MessageContent{Text: "edited"})
+			_, err := EditMessage(context.Background(), client, "test-token", true, "20", "123", MessageContent{Text: "edited"})
 			return err
 		}},
-		{"own read checkpoint", "POST", "/v4/read_receipts/9%2B20", `{"last_read_message_id":"123"}`, "", func() error { return MarkRead(context.Background(), "test-token", "9+20", "123") }},
-		{"DM delete for self", "DELETE", "/v3/chats/9+20", "", "", func() error { return DeleteDM(context.Background(), "test-token", "9+20") }},
-		{"DM seen receipt", "POST", "/v3/conversations/9+20/read_receipt", "", "", func() error { return SendDMReadReceipt(context.Background(), "test-token", "9+20") }},
+		{"own read checkpoint", "POST", "/v4/read_receipts/9%2B20", `{"last_read_message_id":"123"}`, "", func() error { return MarkRead(context.Background(), client, "test-token", "9+20", "123") }},
+		{"DM delete for self", "DELETE", "/v3/chats/9+20", "", "", func() error { return DeleteDM(context.Background(), client, "test-token", "9+20") }},
+		{"DM seen receipt", "POST", "/v3/conversations/9+20/read_receipt", "", "", func() error { return SendDMReadReceipt(context.Background(), client, "test-token", "9+20") }},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			activityHTTPClient = &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+			client = &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
 				body, _ := io.ReadAll(r.Body)
 				if r.Method != tc.method || r.URL.EscapedPath() != tc.path || string(body) != tc.body {
 					t.Fatalf("unexpected native request: %s %s %s", r.Method, r.URL.EscapedPath(), body)

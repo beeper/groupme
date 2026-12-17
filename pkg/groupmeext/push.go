@@ -13,16 +13,21 @@ import (
 	"time"
 )
 
-var pushHTTPClient = &http.Client{
-	Timeout: 30 * time.Second,
-	CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		return http.ErrUseLastResponse
-	},
+// NewPushHTTPClient returns a client for one login's v2.groupme.com requests.
+// It never follows redirects, so the access token can't be sent elsewhere.
+func NewPushHTTPClient(transport http.RoundTripper) *http.Client {
+	return &http.Client{
+		Transport: transport,
+		Timeout:   30 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 // GroupMe Android 16.25.9: PushRegistrationHelper.buildJsonBody and
 // registerTokenWithGroupMe use the v2 host and the legacy GCM service name.
-func RegisterFCMPush(ctx context.Context, accessToken, pushToken string) error {
+func RegisterFCMPush(ctx context.Context, hc *http.Client, accessToken, pushToken string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -46,7 +51,7 @@ func RegisterFCMPush(ctx context.Context, accessToken, pushToken string) error {
 	}
 	req.Header.Set("X-Access-Token", accessToken)
 	req.Header.Set("Content-Type", "application/json; charset=UTF-8")
-	resp, err := pushHTTPClient.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return fmt.Errorf("GroupMe push registration failed: %w", stripURLError(err))
 	}

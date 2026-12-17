@@ -119,7 +119,7 @@ type GMLogin struct {
 	mu       sync.Mutex
 	complete bool
 
-	clientHTTP http.RoundTripper
+	clientHTTP *http.Client
 
 	step                  string
 	username              string
@@ -157,7 +157,9 @@ func (gl *GMLogin) StartWithParams(ctx context.Context, params bridgev2.LoginSta
 	gl.step = ""
 	gl.browserAttempt = 0
 	if params.HTTP != nil {
-		gl.clientHTTP = params.HTTP
+		gl.clientHTTP = &http.Client{Transport: params.HTTP}
+	} else if gl.clientHTTP == nil {
+		gl.clientHTTP = groupmeext.NewActivityHTTPClient(groupmeext.NewLoginTransport())
 	}
 	switch gl.FlowID {
 	case LoginFlowIDPassword:

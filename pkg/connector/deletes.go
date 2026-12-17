@@ -40,7 +40,7 @@ func (gc *GMClient) HandleMatrixMessageRemove(ctx context.Context, msg *bridgev2
 	if err != nil {
 		return err
 	}
-	if err = groupmeext.DeleteMessage(ctx, gc.Meta.Token, conversation, ParseMessageID(target.ID)); err != nil {
+	if err = groupmeext.DeleteMessage(ctx, gc.activityHTTP, gc.Meta.Token, conversation, ParseMessageID(target.ID)); err != nil {
 		return gc.wrapGroupMeError(err, "failed to delete message")
 	}
 	return nil

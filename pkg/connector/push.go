@@ -27,5 +27,5 @@ func (gc *GMClient) RegisterPushNotifications(ctx context.Context, pushType brid
 	if !gc.IsLoggedIn() {
 		return bridgev2.ErrNotLoggedIn
 	}
-	return groupmeext.RegisterFCMPush(ctx, gc.Meta.Token, token)
+	return groupmeext.RegisterFCMPush(ctx, gc.pushHTTP, gc.Meta.Token, token)
 }

@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math/rand/v2"
+	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -46,6 +47,9 @@ type GMClient struct {
 	UserLogin *bridgev2.UserLogin
 	Meta      *UserLoginMetadata
 	Client    *groupmeext.Client
+
+	activityHTTP *http.Client
+	pushHTTP     *http.Client
 
 	sessionMu     sync.Mutex
 	sessionCancel context.CancelFunc
@@ -87,10 +91,13 @@ func (gc *GMConnector) LoadUserLogin(ctx context.Context, login *bridgev2.UserLo
 		meta = &UserLoginMetadata{}
 		login.Metadata = meta
 	}
+	transport := groupmeext.NewLoginTransport()
 	gcli := &GMClient{
-		Main:      gc,
-		UserLogin: login,
-		Meta:      meta,
+		Main:         gc,
+		UserLogin:    login,
+		Meta:         meta,
+		activityHTTP: groupmeext.NewActivityHTTPClient(transport),
+		pushHTTP:     groupmeext.NewPushHTTPClient(transport),
 	}
 	if meta.Token != "" {
 		gcli.Client = groupmeext.NewClient(meta.Token)
@@ -320,7 +327,7 @@ func (gc *GMClient) runSession(ctx context.Context) {
 }
 
 func (gc *GMClient) logAccessToken(ctx context.Context) {
-	current, total, err := groupmeext.CurrentAccessToken(ctx, gc.Meta.Token)
+	current, total, err := groupmeext.CurrentAccessToken(ctx, gc.pushHTTP, gc.Meta.Token)
 	if err != nil {
 		if ctx.Err() == nil {
 			gc.UserLogin.Log.Warn().Err(err).Msg("Failed to look up GroupMe access token")
@@ -368,6 +375,12 @@ func (gc *GMClient) Disconnect() {
 	gc.sessionMu.Lock()
 	defer gc.sessionMu.Unlock()
 	gc.disconnectLocked()
+	if gc.activityHTTP != nil {
+		gc.activityHTTP.CloseIdleConnections()
+	}
+	if gc.pushHTTP != nil {
+		gc.pushHTTP.CloseIdleConnections()
+	}
 }
 
 func (gc *GMClient) IsLoggedIn() bool {
