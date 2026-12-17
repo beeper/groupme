@@ -2,6 +2,7 @@ package groupmeext
 
 import (
 	"context"
+	"net/http"
 
 	"github.com/beeper/groupme-lib"
 )
@@ -17,6 +18,13 @@ func NewClient(authToken string) *Client {
 	}
 	return &n
 }
+
+// NewClientWithHTTPClient creates a GroupMe API Client that sends its
+// requests through httpClient.
+func NewClientWithHTTPClient(authToken string, httpClient *http.Client) *Client {
+	return &Client{Client: groupme.NewClientWithHTTPClient(authToken, httpClient)}
+}
+
 func (c Client) IndexAllGroups(ctx context.Context) ([]*groupme.Group, error) {
 	var groups []*groupme.Group
 	for page := 1; ; page++ {

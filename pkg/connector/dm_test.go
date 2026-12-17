@@ -33,12 +33,13 @@ func mockGroupMe(t *testing.T, handle func(*http.Request) (int, string)) {
 }
 
 func dmTestClient() *GMClient {
+	activityHTTP := groupmeext.NewActivityHTTPClient(nil)
 	return &GMClient{
 		Main:         &GMConnector{},
-		Client:       groupmeext.NewClient("test-token"),
+		Client:       groupmeext.NewClientWithHTTPClient("test-token", activityHTTP),
 		Meta:         &UserLoginMetadata{GMID: "20", Token: "test-token"},
 		UserLogin:    &bridgev2.UserLogin{UserLogin: &database.UserLogin{ID: "20"}},
-		activityHTTP: groupmeext.NewActivityHTTPClient(nil),
+		activityHTTP: activityHTTP,
 		pushHTTP:     groupmeext.NewPushHTTPClient(nil),
 	}
 }

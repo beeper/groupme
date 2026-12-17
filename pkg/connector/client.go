@@ -100,7 +100,7 @@ func (gc *GMConnector) LoadUserLogin(ctx context.Context, login *bridgev2.UserLo
 		pushHTTP:     groupmeext.NewPushHTTPClient(transport),
 	}
 	if meta.Token != "" {
-		gcli.Client = groupmeext.NewClient(meta.Token)
+		gcli.Client = groupmeext.NewClientWithHTTPClient(meta.Token, gcli.activityHTTP)
 	}
 	login.Client = gcli
 	return nil
