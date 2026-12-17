@@ -37,13 +37,13 @@ func parseTokenTime(raw json.RawMessage) time.Time {
 	return t
 }
 
-func CurrentAccessToken(ctx context.Context, accessToken string) (current *AccessTokenInfo, total int, err error) {
+func CurrentAccessToken(ctx context.Context, hc *http.Client, accessToken string) (current *AccessTokenInfo, total int, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://v2.groupme.com/access_tokens", nil)
 	if err != nil {
 		return nil, 0, err
 	}
 	req.Header.Set("X-Access-Token", accessToken)
-	resp, err := pushHTTPClient.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, 0, fmt.Errorf("listing GroupMe access tokens: %w", stripURLError(err))
 	}

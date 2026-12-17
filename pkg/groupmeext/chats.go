@@ -25,13 +25,13 @@ const chatsEndpoint = "https://api.groupme.com/v3/chats/"
 
 // ChatRequiresApproval reports whether the DM chat is a pending message
 // request the logged-in user hasn't accepted yet.
-func ChatRequiresApproval(ctx context.Context, token, conversationID string) (bool, error) {
+func ChatRequiresApproval(ctx context.Context, hc *http.Client, token, conversationID string) (bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, chatsEndpoint+conversationID, nil)
 	if err != nil {
 		return false, err
 	}
 	req.Header.Set("X-Access-Token", token)
-	resp, err := activityHTTPClient.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return false, fmt.Errorf("fetching chat: %w", err)
 	}
@@ -51,13 +51,13 @@ func ChatRequiresApproval(ctx context.Context, token, conversationID string) (bo
 }
 
 // ApproveChat accepts a pending DM message request.
-func ApproveChat(ctx context.Context, token, conversationID string) error {
+func ApproveChat(ctx context.Context, hc *http.Client, token, conversationID string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, chatsEndpoint+conversationID+"/approve", nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("X-Access-Token", token)
-	resp, err := activityHTTPClient.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return fmt.Errorf("approving chat: %w", err)
 	}

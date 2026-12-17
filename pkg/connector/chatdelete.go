@@ -25,7 +25,7 @@ func (gc *GMClient) HandleMatrixDeleteChat(ctx context.Context, msg *bridgev2.Ma
 	if err != nil {
 		return err
 	}
-	if err = groupmeext.DeleteDM(ctx, gc.Meta.Token, conversation); err != nil {
+	if err = groupmeext.DeleteDM(ctx, gc.activityHTTP, gc.Meta.Token, conversation); err != nil {
 		return gc.wrapGroupMeError(err, "failed to delete chat")
 	}
 	return nil

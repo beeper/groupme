@@ -11,8 +11,6 @@ import (
 )
 
 func TestFCMPushRegistration(t *testing.T) {
-	previous := pushHTTPClient
-	t.Cleanup(func() { pushHTTPClient = previous })
 	const response = `{"response":{"push_registration":{"id":"123","service":"google_cloud_messaging","registration_id":"test-fcm-token","badge_count":0,"created_at":123,"updated_at":456}}}`
 	for _, tc := range []struct {
 		name   string
@@ -35,7 +33,7 @@ func TestFCMPushRegistration(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
-			pushHTTPClient = &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+			client := &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
 				calls++
 				if r.Method != http.MethodPost || r.URL.String() != "https://v2.groupme.com/push_registrations" {
 					t.Fatalf("unexpected destination: %s %s", r.Method, r.URL)
@@ -49,7 +47,7 @@ func TestFCMPushRegistration(t *testing.T) {
 				}
 				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
 			})}
-			err := RegisterFCMPush(context.Background(), "test-access-token", "test-fcm-token")
+			err := RegisterFCMPush(context.Background(), client, "test-access-token", "test-fcm-token")
 			if calls != 1 || (err == nil) != tc.ok {
 				t.Fatalf("calls=%d error=%v", calls, err)
 			}
@@ -61,30 +59,25 @@ func TestFCMPushRegistration(t *testing.T) {
 }
 
 func TestFCMPushRegistrationValidation(t *testing.T) {
-	previous := pushHTTPClient
-	t.Cleanup(func() { pushHTTPClient = previous })
-	pushHTTPClient = &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+	client := &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
 		t.Fatal("invalid registration made a request")
 		return nil, nil
 	})}
 	for _, tokens := range [][2]string{{"", "push"}, {"access", ""}, {"access", " \n\t"}} {
-		if err := RegisterFCMPush(context.Background(), tokens[0], tokens[1]); err == nil {
+		if err := RegisterFCMPush(context.Background(), client, tokens[0], tokens[1]); err == nil {
 			t.Fatal("expected validation error")
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := RegisterFCMPush(ctx, "access", "push"); !errors.Is(err, context.Canceled) {
+	if err := RegisterFCMPush(ctx, client, "access", "push"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected cancellation, got %v", err)
 	}
 }
 
 func TestFCMPushRegistrationDoesNotFollowRedirects(t *testing.T) {
-	client := *pushHTTPClient
-	previous := pushHTTPClient
-	t.Cleanup(func() { pushHTTPClient = previous })
 	calls := 0
-	client.Transport = roundTripper(func(r *http.Request) (*http.Response, error) {
+	client := NewPushHTTPClient(roundTripper(func(r *http.Request) (*http.Response, error) {
 		calls++
 		if calls > 1 {
 			t.Fatal("followed a redirect with push credentials")
@@ -94,35 +87,30 @@ func TestFCMPushRegistrationDoesNotFollowRedirects(t *testing.T) {
 			Header:     http.Header{"Location": {"https://other.example/push"}},
 			Body:       io.NopCloser(strings.NewReader("")),
 		}, nil
-	})
-	pushHTTPClient = &client
-	if err := RegisterFCMPush(context.Background(), "access", "push"); err == nil || calls != 1 {
+	}))
+	if err := RegisterFCMPush(context.Background(), client, "access", "push"); err == nil || calls != 1 {
 		t.Fatalf("expected redirect failure, calls=%d error=%v", calls, err)
 	}
 }
 
 func TestFCMPushRegistrationTransportError(t *testing.T) {
-	previous := pushHTTPClient
-	t.Cleanup(func() { pushHTTPClient = previous })
-	pushHTTPClient = &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+	client := &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
 		return nil, &url.Error{Op: "Post", URL: "https://v2.groupme.com/?token=secret", Err: context.DeadlineExceeded}
 	})}
-	err := RegisterFCMPush(context.Background(), "access", "push")
+	err := RegisterFCMPush(context.Background(), client, "access", "push")
 	if !errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "secret") {
 		t.Fatalf("transport error lost cause or exposed credentials: %v", err)
 	}
 }
 
 func TestFCMPushRegistrationCancelsRequest(t *testing.T) {
-	previous := pushHTTPClient
-	t.Cleanup(func() { pushHTTPClient = previous })
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	pushHTTPClient = &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+	client := &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
 		cancel()
 		return nil, r.Context().Err()
 	})}
-	if err := RegisterFCMPush(ctx, "access", "push"); !errors.Is(err, context.Canceled) {
+	if err := RegisterFCMPush(ctx, client, "access", "push"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("request did not inherit cancellation: %v", err)
 	}
 }
