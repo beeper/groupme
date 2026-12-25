@@ -92,14 +92,15 @@ func downloadMediaURL(ctx context.Context, mediaURL, token string) ([]byte, stri
 	return data, mime, nil
 }
 
-// FileMetadata describes a group file without downloading its bytes.
+// FileMetadata describes a file without downloading its bytes.
 type FileMetadata struct {
 	FileName string `json:"file_name"`
 	FileSize int    `json:"file_size"`
 	Mime     string `json:"mime_type"`
 }
 
-// DownloadFile resolves a group file's metadata, then fetches its bytes. Both
+// DownloadFile resolves a file's metadata, then fetches its bytes. groupID is
+// the group ID, or the conversation ID for DMs. Both
 // native endpoints use X-Access-Token authentication.
 func DownloadFile(ctx context.Context, groupID groupme.ID, fileID, token string) (data []byte, filename, mime string, err error) {
 	meta, err := GetFileMetadata(ctx, groupID, fileID, token)
@@ -251,7 +252,7 @@ type fileUploadStatus struct {
 	FileID string `json:"file_id"`
 }
 
-// UploadFile uploads an outgoing file (GroupMe's group file-sharing
+// UploadFile uploads an outgoing file (GroupMe's file-sharing
 // feature -- see DownloadFile's doc comment) and returns its file_id, for
 // use as a "file" attachment's file_id. Reverse-engineered live the same
 // way as UploadMedia.

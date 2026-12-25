@@ -212,7 +212,7 @@ to the originating login; its current token is used at download time and is not
 included in the MXC URI. Download failures are returned by the media endpoint.
 Image/video URLs are reused as received; the connector does not refresh them on
 403/404. The observed attachment URLs have no expiry parameters, which does not
-guarantee permanent availability. Group files are looked up by ID on every fetch.
+guarantee permanent availability. Files are looked up by ID on every fetch.
 [GroupMe documents media retention limits](https://support.microsoft.com/en-US/GroupMe/how-long-are-files-and-data-available-in-groupme);
 refreshing a URL cannot recover a deleted or expired underlying file.
 
