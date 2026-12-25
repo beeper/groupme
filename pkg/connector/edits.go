@@ -115,8 +115,8 @@ func (gc *GMClient) HandleMatrixEdit(ctx context.Context, msg *bridgev2.MatrixEd
 	content := groupmeext.MessageContent{Text: text, Attachments: []*groupme.Attachment{}}
 	for _, attachment := range original.Attachments {
 		// Text-relative mention and custom emoji offsets no longer describe the
-		// edited plaintext. Media and reply identity must remain intact.
-		if attachment != nil && string(attachment.Type) != "mentions" && string(attachment.Type) != "emoji" {
+		// edited plaintext; v4 PUT rejects file attachments (40002) and keeps them server-side.
+		if attachment != nil && string(attachment.Type) != "mentions" && string(attachment.Type) != "emoji" && attachment.Type != groupme.File {
 			content.Attachments = append(content.Attachments, attachment)
 		}
 	}
@@ -226,9 +226,14 @@ func (gc *GMClient) convertEdit(ctx context.Context, portal *bridgev2.Portal, in
 	}
 	// Synchronous outbound sends have a single default part ID, whereas the
 	// receive converter names media parts. Preserve that original mapping.
-	if len(existing) == 1 && len(converted.Parts) == 1 && !isStickerMessage(existing[0]) {
-		result.ModifiedParts = []*bridgev2.ConvertedEditPart{converted.Parts[0].ToEditPart(existing[0])}
-		return result, nil
+	if len(existing) == 1 && len(converted.Parts) == 1 {
+		if shouldKeepMediaOnFailedEdit(portal, existing[0], converted.Parts[0]) {
+			return result, nil
+		}
+		if canEditPartInPlace(portal, existing[0], converted.Parts[0]) {
+			result.ModifiedParts = []*bridgev2.ConvertedEditPart{converted.Parts[0].ToEditPart(existing[0])}
+			return result, nil
+		}
 	}
 	byPart := make(map[networkid.PartID]*database.Message, len(existing))
 	for _, part := range existing {
@@ -249,15 +254,21 @@ func (gc *GMClient) convertEdit(ctx context.Context, portal *bridgev2.Portal, in
 	}
 	for _, part := range converted.Parts {
 		part.DBMetadata.(*MessageMetadata).EditedAt = update.UpdatedAt
-		if old := byPart[part.ID]; old != nil && !isStickerMessage(old) {
-			result.ModifiedParts = append(result.ModifiedParts, part.ToEditPart(old))
-			delete(byPart, part.ID)
-		} else {
-			if result.AddedParts == nil {
-				result.AddedParts = &bridgev2.ConvertedMessage{ReplyTo: converted.ReplyTo}
+		if old := byPart[part.ID]; old != nil {
+			if shouldKeepMediaOnFailedEdit(portal, old, part) {
+				delete(byPart, part.ID)
+				continue
 			}
-			result.AddedParts.Parts = append(result.AddedParts.Parts, part)
+			if canEditPartInPlace(portal, old, part) {
+				result.ModifiedParts = append(result.ModifiedParts, part.ToEditPart(old))
+				delete(byPart, part.ID)
+				continue
+			}
 		}
+		if result.AddedParts == nil {
+			result.AddedParts = &bridgev2.ConvertedMessage{ReplyTo: converted.ReplyTo}
+		}
+		result.AddedParts.Parts = append(result.AddedParts.Parts, part)
 	}
 	unmatched := slices.Collect(maps.Values(byPart))
 	for _, old := range existing {
@@ -266,6 +277,56 @@ func (gc *GMClient) convertEdit(ctx context.Context, portal *bridgev2.Portal, in
 		}
 	}
 	return result, nil
+}
+
+func isMediaMsgType(msgType event.MessageType) bool {
+	return msgType == event.MsgFile || msgType == event.MsgImage || msgType == event.MsgVideo || msgType == event.MsgAudio
+}
+
+func isExistingMediaPart(portal *bridgev2.Portal, old *database.Message) bool {
+	meta, _ := old.Metadata.(*MessageMetadata)
+	if meta == nil {
+		return false
+	}
+	if meta.MsgType != "" {
+		return isMediaMsgType(meta.MsgType)
+	}
+	if meta.NativeContent == nil {
+		return false
+	}
+	kind, _ := ParsePortalID(portal.ID)
+	return slices.ContainsFunc(meta.NativeContent.Attachments, func(att *groupme.Attachment) bool {
+		if att == nil {
+			return false
+		}
+		return att.Type == groupme.Image || att.Type == groupme.Video || att.Type == groupme.Audio || (att.Type == groupme.File && kind == PortalTypeGroup)
+	})
+}
+
+func shouldKeepMediaOnFailedEdit(portal *bridgev2.Portal, old *database.Message, part *bridgev2.ConvertedMessagePart) bool {
+	if part.Content == nil || part.Content.MsgType != event.MsgNotice || !strings.HasPrefix(part.Content.Body, failedAttachmentNotice) {
+		return false
+	}
+	return isExistingMediaPart(portal, old)
+}
+
+func canEditPartInPlace(portal *bridgev2.Portal, old *database.Message, part *bridgev2.ConvertedMessagePart) bool {
+	if isStickerMessage(old) {
+		return false
+	}
+	if part.Content == nil {
+		return true
+	}
+	meta, _ := old.Metadata.(*MessageMetadata)
+	if meta != nil && meta.MsgType != "" && meta.MsgType != part.Content.MsgType {
+		return false
+	}
+	if (meta == nil || meta.MsgType == "") && part.Content.MsgType == event.MsgFile {
+		if kind, _ := ParsePortalID(portal.ID); kind == PortalTypeDM {
+			return false
+		}
+	}
+	return true
 }
 
 // isStickerMessage reports whether the stored message was bridged as an

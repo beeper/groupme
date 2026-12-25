@@ -24,6 +24,7 @@ import (
 
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
+	"maunium.net/go/mautrix/event"
 
 	"github.com/beeper/groupme-lib"
 	"github.com/beeper/groupme/pkg/groupmeext"
@@ -95,6 +96,7 @@ type MessageMetadata struct {
 	NativeContent  *groupmeext.MessageContent `json:"native_content,omitempty"`
 	EditedAt       groupme.Timestamp          `json:"edited_at,omitempty"`
 	Sticker        bool                       `json:"sticker,omitempty"`
+	MsgType        event.MessageType          `json:"msgtype,omitempty"`
 }
 
 func (gc *GMConnector) GetDBMetaTypes() database.MetaTypes {

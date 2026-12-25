@@ -148,6 +148,7 @@ func GetFileMetadata(ctx context.Context, groupID groupme.ID, fileID, token stri
 	defer metaResp.Body.Close()
 
 	var meta []struct {
+		Meta     int          `json:"meta"`
 		FileData FileMetadata `json:"file_data"`
 	}
 	if err := json.NewDecoder(io.LimitReader(metaResp.Body, 1024*1024)).Decode(&meta); err != nil {
@@ -156,6 +157,8 @@ func GetFileMetadata(ctx context.Context, groupID groupme.ID, fileID, token stri
 	switch {
 	case len(meta) != 1:
 		return nil, fmt.Errorf("GroupMe returned invalid file metadata: %d entries", len(meta))
+	case meta[0].Meta != 0 && (meta[0].Meta < 200 || meta[0].Meta >= 300):
+		return nil, &HTTPError{Request: "GroupMe file metadata", StatusCode: meta[0].Meta}
 	case meta[0].FileData.FileName == "":
 		return nil, fmt.Errorf("GroupMe returned invalid file metadata: empty file name (size %d, mime type set %t)", meta[0].FileData.FileSize, meta[0].FileData.Mime != "")
 	case meta[0].FileData.FileSize < 0 || meta[0].FileData.FileSize > MaxMediaSize:
@@ -277,9 +280,9 @@ type fileUploadStatus struct {
 // actually determines the stored mime_type); pass a real filename with
 // its real extension to get useful metadata out the other end.
 func UploadFile(ctx context.Context, groupID groupme.ID, token, filename string, data []byte, mimeType string) (fileID string, err error) {
-	uploadURL := fmt.Sprintf("https://file.groupme.com/v1/%s/files", groupID)
+	uploadURL := fmt.Sprintf("https://file.groupme.com/v1/%s/files", url.PathEscape(string(groupID)))
 	if filename != "" {
-		uploadURL += "?name=" + url.QueryEscape(filename)
+		uploadURL += "?name=" + url.QueryEscape(url.QueryEscape(filename))
 	}
 	createReq, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadURL, bytes.NewReader(data))
 	if err != nil {
@@ -339,7 +342,7 @@ func UploadFile(ctx context.Context, groupID groupme.ID, token, filename string,
 			}
 			return status.FileID, nil
 		}
-		if status.Status == "failed" {
+		if status.Status == "failed" || status.Status == "error" {
 			return "", fmt.Errorf("GroupMe could not process the uploaded file")
 		}
 

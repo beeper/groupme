@@ -30,17 +30,13 @@ func (gc *GMClient) conversationID(portalID networkid.PortalID) (groupme.ID, err
 	case PortalTypeGroup:
 		return chatID, nil
 	case PortalTypeDM:
+		if gc.Meta.GMID == "" {
+			return "", fmt.Errorf("missing GroupMe account ID")
+		}
 		return DMConversationID(groupme.ID(gc.Meta.GMID), chatID), nil
 	default:
 		return "", fmt.Errorf("invalid GroupMe conversation type")
 	}
-}
-
-func (gc *GMClient) fileConversationID(portal *bridgev2.Portal, msg *groupme.Message) (groupme.ID, error) {
-	if msg.GroupID != "" {
-		return msg.GroupID, nil
-	}
-	return gc.conversationID(portal.ID)
 }
 
 func (gc *GMClient) portalForConversation(conversation groupme.ID) networkid.PortalKey {

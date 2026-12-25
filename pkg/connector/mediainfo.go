@@ -69,7 +69,7 @@ func sameMediaURL(a, b string) bool {
 
 // GroupMe appends media URLs and document notices to the text for older
 // clients; its own clients hide them when the attachment is shown.
-func visibleText(msg *groupme.Message) string {
+func visibleText(msg *groupme.Message, hideFileNotice bool) string {
 	text := msg.Text
 	for {
 		trimmed := strings.TrimRightFunc(text, unicode.IsSpace)
@@ -81,10 +81,15 @@ func visibleText(msg *groupme.Message) string {
 		}
 		text = strings.TrimRightFunc(trimmed[:cut], unicode.IsSpace)
 	}
-	if strings.HasPrefix(text, "Shared a document:") && slices.ContainsFunc(msg.Attachments, func(att *groupme.Attachment) bool {
+	if hideFileNotice && slices.ContainsFunc(msg.Attachments, func(att *groupme.Attachment) bool {
 		return att != nil && att.Type == groupme.File
 	}) {
-		return ""
+		if strings.HasPrefix(text, "Shared a document:") {
+			return ""
+		}
+		if before, _, ok := strings.Cut(text, " - Shared a document:"); ok {
+			text = strings.TrimRightFunc(before, unicode.IsSpace)
+		}
 	}
 	if strings.HasPrefix(text, "⚠️You received a voice note") && slices.ContainsFunc(msg.Attachments, func(att *groupme.Attachment) bool {
 		return att != nil && att.Type == groupme.Audio

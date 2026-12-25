@@ -178,6 +178,9 @@ func (gc *GMClient) convertGroupMeMessageParts(ctx context.Context, portal *brid
 			if isSystemMessage(msg) && groupCallStarter(msg) == "" && part.Content.MsgType == event.MsgText {
 				part.Content.MsgType = event.MsgNotice
 			}
+			if part.Content != nil {
+				meta.MsgType = part.Content.MsgType
+			}
 		}
 	}()
 	log := zerolog.Ctx(ctx)
@@ -209,6 +212,7 @@ func (gc *GMClient) convertGroupMeMessageParts(ctx context.Context, portal *brid
 
 	stickerURL := strings.TrimSpace(msg.Text)
 	isSticker := groupmeext.IsStickerURL(stickerURL)
+	fileFailed := false
 	for i, att := range append(slices.Clone(msg.Attachments), albumAttachments(msg)...) {
 		if att == nil {
 			continue
@@ -229,9 +233,10 @@ func (gc *GMClient) convertGroupMeMessageParts(ctx context.Context, portal *brid
 			var conversation groupme.ID
 			if att.Type == groupme.File {
 				var err error
-				conversation, err = gc.fileConversationID(portal, msg)
+				conversation, err = gc.conversationID(portal.ID)
 				if err != nil {
 					log.Warn().Err(err).Msg("Failed to find GroupMe conversation of file attachment")
+					fileFailed = true
 					cm.Parts = append(cm.Parts, failedAttachment(partID))
 					continue
 				}
@@ -241,6 +246,9 @@ func (gc *GMClient) convertGroupMeMessageParts(ctx context.Context, portal *brid
 				content, err = gc.directMediaContent(ctx, conversation, att)
 				if err != nil {
 					log.Warn().Err(err).Str("attachment_type", string(att.Type)).Str("native_attachment_type", string(nativeType)).Msg("Failed to convert GroupMe direct media attachment")
+					if att.Type == groupme.File {
+						fileFailed = true
+					}
 					cm.Parts = append(cm.Parts, failedAttachment(partID))
 					continue
 				}
@@ -260,6 +268,9 @@ func (gc *GMClient) convertGroupMeMessageParts(ctx context.Context, portal *brid
 			}
 			if err != nil {
 				log.Warn().Err(err).Msg("Failed to download GroupMe attachment")
+				if att.Type == groupme.File {
+					fileFailed = true
+				}
 				cm.Parts = append(cm.Parts, failedAttachment(partID))
 				continue
 			}
@@ -334,7 +345,7 @@ func (gc *GMClient) convertGroupMeMessageParts(ctx context.Context, portal *brid
 		})
 	}
 
-	if text := visibleText(msg); len(text) > 0 || len(cm.Parts) == 0 {
+	if text := visibleText(msg, !fileFailed); len(text) > 0 || len(cm.Parts) == 0 {
 		content := &event.MessageEventContent{
 			MsgType: event.MsgText,
 			Body:    text,
@@ -357,9 +368,11 @@ func (gc *GMClient) convertGroupMeMessageParts(ctx context.Context, portal *brid
 	return cm, nil
 }
 
+const failedAttachmentNotice = "Could not download this GroupMe attachment. View it in GroupMe."
+
 func failedAttachment(partID networkid.PartID) *bridgev2.ConvertedMessagePart {
 	return &bridgev2.ConvertedMessagePart{ID: partID, Type: event.EventMessage, Content: &event.MessageEventContent{
-		MsgType: event.MsgNotice, Body: "Could not download this GroupMe attachment. View it in GroupMe.",
+		MsgType: event.MsgNotice, Body: failedAttachmentNotice,
 	}}
 }
 

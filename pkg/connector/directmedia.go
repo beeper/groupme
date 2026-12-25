@@ -31,7 +31,7 @@ func (gc *GMConnector) SetUseDirectMedia() {
 //
 //	1i: image URL
 //	1v: login ID, video or voice note URL
-//	1f: login ID, group ID, file ID
+//	1f: login ID, conversation ID, file ID
 func (gc *GMConnector) directMediaURI(ctx context.Context, fields ...string) (id.ContentURIString, error) {
 	for i, field := range fields {
 		fields[i] = groupmeext.NormalizeMediaURL(field)
