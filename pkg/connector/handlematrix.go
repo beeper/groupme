@@ -220,7 +220,7 @@ func (gc *GMClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matri
 	}
 	dbMessage := &database.Message{
 		ID:       MakeMessageID(sent.ID),
-		Metadata: &MessageMetadata{NativeContent: nativeContent(out), Sticker: content.MsgType == event.CapMsgSticker},
+		Metadata: &MessageMetadata{NativeContent: nativeContent(out), Sticker: content.MsgType == event.CapMsgSticker, MsgType: content.MsgType},
 		SenderID: MakeUserID(groupme.ID(gc.Meta.GMID)),
 	}
 	if sent.CreatedAt > 0 {
@@ -230,7 +230,7 @@ func (gc *GMClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matri
 }
 
 // uploadMatrixMedia shares the Matrix download and byte limit checks. GroupMe
-// has separate image, media-session, and group-file upload APIs.
+// has separate image, media-session, and file upload APIs.
 func (gc *GMClient) uploadMatrixMedia(ctx context.Context, content *event.MessageEventContent, portalType PortalType, gmid groupme.ID) (*groupme.Attachment, error) {
 	data, err := gc.Main.br.Bot.DownloadMedia(ctx, content.URL, content.File)
 	if err != nil {
@@ -281,7 +281,15 @@ func (gc *GMClient) uploadMatrixMedia(ctx context.Context, content *event.Messag
 		}
 		return &groupme.Attachment{Type: groupme.Video, URL: uploaded.RenderURL, VideoPreviewURL: uploaded.ThumbnailURL}, nil
 	case event.MsgFile:
-		fileID, err := groupmeext.UploadFile(ctx, gmid, gc.Meta.Token, content.GetFileName(), data, mimeType)
+		conversation := gmid
+		if portalType == PortalTypeDM {
+			var err error
+			conversation, err = gc.conversationID(MakeDMPortalID(gmid))
+			if err != nil {
+				return nil, err
+			}
+		}
+		fileID, err := groupmeext.UploadFile(ctx, conversation, gc.Meta.Token, content.GetFileName(), data, mimeType)
 		if err != nil {
 			return nil, gc.wrapGroupMeError(err, "failed to upload media").WithIsCertain(true)
 		}

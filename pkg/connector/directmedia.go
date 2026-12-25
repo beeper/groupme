@@ -31,7 +31,7 @@ func (gc *GMConnector) SetUseDirectMedia() {
 //
 //	1i: image URL
 //	1v: login ID, video or voice note URL
-//	1f: login ID, group ID, file ID
+//	1f: login ID, conversation ID, file ID
 func (gc *GMConnector) directMediaURI(ctx context.Context, fields ...string) (id.ContentURIString, error) {
 	for i, field := range fields {
 		fields[i] = groupmeext.NormalizeMediaURL(field)
@@ -119,7 +119,7 @@ func (gc *GMConnector) Download(ctx context.Context, mediaID networkid.MediaID, 
 	return response, nil
 }
 
-func (gc *GMClient) directMediaContent(ctx context.Context, msg *groupme.Message, att *groupme.Attachment) (*event.MessageEventContent, error) {
+func (gc *GMClient) directMediaContent(ctx context.Context, conversation groupme.ID, att *groupme.Attachment) (*event.MessageEventContent, error) {
 	var fields []string
 	content := &event.MessageEventContent{}
 	switch att.Type {
@@ -136,8 +136,8 @@ func (gc *GMClient) directMediaContent(ctx context.Context, msg *groupme.Message
 		content.MsgType, content.Body = event.MsgAudio, "voice note"
 		content.Info = &event.FileInfo{MimeType: "audio/mp4"}
 	case groupme.File:
-		fields = []string{"1f", string(gc.UserLogin.ID), string(msg.GroupID), att.FileID}
-		meta, err := groupmeext.GetFileMetadata(ctx, msg.GroupID, att.FileID, gc.Meta.Token)
+		fields = []string{"1f", string(gc.UserLogin.ID), string(conversation), att.FileID}
+		meta, err := groupmeext.GetFileMetadata(ctx, conversation, att.FileID, gc.Meta.Token)
 		if err != nil {
 			return nil, err
 		}

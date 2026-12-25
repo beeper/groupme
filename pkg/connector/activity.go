@@ -30,6 +30,9 @@ func (gc *GMClient) conversationID(portalID networkid.PortalID) (groupme.ID, err
 	case PortalTypeGroup:
 		return chatID, nil
 	case PortalTypeDM:
+		if gc.Meta.GMID == "" {
+			return "", fmt.Errorf("missing GroupMe account ID")
+		}
 		return DMConversationID(groupme.ID(gc.Meta.GMID), chatID), nil
 	default:
 		return "", fmt.Errorf("invalid GroupMe conversation type")
