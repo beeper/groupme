@@ -87,7 +87,7 @@ var fileMimes = map[string]event.CapabilitySupportLevel{
 }
 
 var roomCaps = &event.RoomFeatures{
-	ID: "fi.mau.groupme.capabilities.2026_12_08.2",
+	ID: "fi.mau.groupme.capabilities.2026_12_25.1",
 	Formatting: event.FormattingFeatureMap{
 		event.FmtUserLink: event.CapLevelFullySupported,
 	},
@@ -156,7 +156,6 @@ var subgroupRoomCaps = func() *event.RoomFeatures {
 var dmRoomCaps = func() *event.RoomFeatures {
 	caps := roomCaps.Clone()
 	caps.ID += ".dm"
-	delete(caps.File, event.MsgFile)
 	caps.Poll = event.CapLevelUnsupported
 	caps.MemberActions = nil
 	caps.State = nil

@@ -36,6 +36,13 @@ func (gc *GMClient) conversationID(portalID networkid.PortalID) (groupme.ID, err
 	}
 }
 
+func (gc *GMClient) fileConversationID(portal *bridgev2.Portal, msg *groupme.Message) (groupme.ID, error) {
+	if msg.GroupID != "" {
+		return msg.GroupID, nil
+	}
+	return gc.conversationID(portal.ID)
+}
+
 func (gc *GMClient) portalForConversation(conversation groupme.ID) networkid.PortalKey {
 	if strings.Contains(string(conversation), "+") {
 		return gc.portalKeyForMessage(&groupme.Message{ConversationID: conversation})

@@ -13,10 +13,9 @@ is incomplete.
 - Token and Beeper webview login, with account-scoped group and DM portals.
 - Group and DM discovery, contact listing, new DMs with known contacts, text,
   replies, and native emoji reactions.
-- Images, GIF images, videos, locations, and group file attachments. Generic files
-  in DMs are rejected because GroupMe's file service is group-scoped.
+- Images, GIF images, videos, locations, and file attachments in groups and DMs.
 - Media captions and filenames; formatted text is flattened to plain text.
-- Optional framework direct media for images, videos, group files, and avatars.
+- Optional framework direct media for images, videos, files, and avatars.
 - Incoming group metadata, membership, and account profiles.
 - DM message requests through bridgev2's standard acceptance interface.
 - Incoming active polls with single- and multiple-choice voting from Beeper,
@@ -205,9 +204,9 @@ a media domain routed to the bridge, using the framework's normal federation
 delegation or reverse proxy setup. Keep the generated `server_key` across updates.
 No additional GroupMe configuration or database is required.
 
-With direct media enabled, incoming images, videos, group files, and avatars use
+With direct media enabled, incoming images, videos, files, and avatars use
 framework-generated MXC URIs. The bridge downloads bytes from GroupMe when the
-media is requested, retaining its HTTP status and size checks. Group files fetch
+media is requested, retaining its HTTP status and size checks. Files fetch
 their filename, MIME type, and size during conversion. Video and file IDs refer
 to the originating login; its current token is used at download time and is not
 included in the MXC URI. Download failures are returned by the media endpoint.

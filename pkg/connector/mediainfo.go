@@ -81,8 +81,7 @@ func visibleText(msg *groupme.Message) string {
 		}
 		text = strings.TrimRightFunc(trimmed[:cut], unicode.IsSpace)
 	}
-	// File attachments are only bridged in groups.
-	if msg.GroupID != "" && strings.HasPrefix(text, "Shared a document:") && slices.ContainsFunc(msg.Attachments, func(att *groupme.Attachment) bool {
+	if strings.HasPrefix(text, "Shared a document:") && slices.ContainsFunc(msg.Attachments, func(att *groupme.Attachment) bool {
 		return att != nil && att.Type == groupme.File
 	}) {
 		return ""

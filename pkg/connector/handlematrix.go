@@ -281,7 +281,11 @@ func (gc *GMClient) uploadMatrixMedia(ctx context.Context, content *event.Messag
 		}
 		return &groupme.Attachment{Type: groupme.Video, URL: uploaded.RenderURL, VideoPreviewURL: uploaded.ThumbnailURL}, nil
 	case event.MsgFile:
-		fileID, err := groupmeext.UploadFile(ctx, gmid, gc.Meta.Token, content.GetFileName(), data, mimeType)
+		conversation := gmid
+		if portalType == PortalTypeDM {
+			conversation = DMConversationID(groupme.ID(gc.Meta.GMID), gmid)
+		}
+		fileID, err := groupmeext.UploadFile(ctx, conversation, gc.Meta.Token, content.GetFileName(), data, mimeType)
 		if err != nil {
 			return nil, gc.wrapGroupMeError(err, "failed to upload media").WithIsCertain(true)
 		}

@@ -226,13 +226,19 @@ func (gc *GMClient) convertGroupMeMessageParts(ctx context.Context, portal *brid
 		var content *event.MessageEventContent
 		switch att.Type {
 		case groupme.Image, groupme.Video, groupme.Audio, groupme.File:
-			if att.Type == groupme.File && msg.GroupID == "" {
-				log.Warn().Msg("Ignoring GroupMe file attachment outside a group")
-				continue
+			var conversation groupme.ID
+			if att.Type == groupme.File {
+				var err error
+				conversation, err = gc.fileConversationID(portal, msg)
+				if err != nil {
+					log.Warn().Err(err).Msg("Failed to find GroupMe conversation of file attachment")
+					cm.Parts = append(cm.Parts, failedAttachment(partID))
+					continue
+				}
 			}
 			if gc.Main.useDirectMedia {
 				var err error
-				content, err = gc.directMediaContent(ctx, msg, att)
+				content, err = gc.directMediaContent(ctx, conversation, att)
 				if err != nil {
 					log.Warn().Err(err).Str("attachment_type", string(att.Type)).Str("native_attachment_type", string(nativeType)).Msg("Failed to convert GroupMe direct media attachment")
 					cm.Parts = append(cm.Parts, failedAttachment(partID))
@@ -250,7 +256,7 @@ func (gc *GMClient) convertGroupMeMessageParts(ctx context.Context, portal *brid
 			case groupme.Video, groupme.Audio:
 				data, mime, err = groupmeext.DownloadVideo(ctx, att.URL, gc.Meta.Token)
 			case groupme.File:
-				data, filename, mime, err = groupmeext.DownloadFile(ctx, msg.GroupID, att.FileID, gc.Meta.Token)
+				data, filename, mime, err = groupmeext.DownloadFile(ctx, conversation, att.FileID, gc.Meta.Token)
 			}
 			if err != nil {
 				log.Warn().Err(err).Msg("Failed to download GroupMe attachment")
