@@ -2,6 +2,8 @@ package connector
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +20,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/simplevent"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/format"
+	"maunium.net/go/mautrix/id"
 
 	"github.com/beeper/groupme-lib"
 	"github.com/beeper/groupme/pkg/groupmeext"
@@ -83,15 +86,11 @@ func (gc *GMClient) HandleMatrixEdit(ctx context.Context, msg *bridgev2.MatrixEd
 	text := msg.Content.Body
 	switch msg.Content.MsgType {
 	case event.MsgText, event.MsgNotice, event.MsgEmote:
-	case event.MsgImage, event.MsgVideo, event.MsgFile:
-		// Caption changes preserve the original media. Reject replacement media
-		// instead of silently accepting an edit GroupMe cannot represent.
-		previous, err := gc.Main.br.Bot.GetEvent(ctx, msg.Portal.MXID, target.MXID)
-		if err != nil {
-			return fmt.Errorf("read original media before caption edit: %w", err)
+		if meta.Sticker || isMediaMsgType(meta.MsgType) {
+			return permanentFailure(event.MessageStatusUnsupported, "GroupMe supports editing captions, not replacing media")
 		}
-		old := previous.Content.AsMessage()
-		if old.MsgType != msg.Content.MsgType || old.URL != msg.Content.URL || !reflect.DeepEqual(old.File, msg.Content.File) {
+	case event.MsgImage, event.MsgVideo, event.MsgFile:
+		if meta.MsgType != msg.Content.MsgType || meta.MediaHash == "" || meta.MediaHash != mediaHash(msg.Content) {
 			return permanentFailure(event.MessageStatusUnsupported, "GroupMe supports editing captions, not replacing media")
 		}
 		text = msg.Content.GetCaption()
@@ -115,8 +114,9 @@ func (gc *GMClient) HandleMatrixEdit(ctx context.Context, msg *bridgev2.MatrixEd
 	content := groupmeext.MessageContent{Text: text, Attachments: []*groupme.Attachment{}}
 	for _, attachment := range original.Attachments {
 		// Text-relative mention and custom emoji offsets no longer describe the
-		// edited plaintext; v4 PUT rejects file attachments (40002) and keeps them server-side.
-		if attachment != nil && string(attachment.Type) != "mentions" && string(attachment.Type) != "emoji" && attachment.Type != groupme.File {
+		// edited plaintext; v4 PUT rejects media attachments (40002) and keeps them server-side.
+		if attachment != nil && string(attachment.Type) != "mentions" && string(attachment.Type) != "emoji" &&
+			attachment.Type != groupme.Image && attachment.Type != groupme.Video && attachment.Type != groupme.Audio && attachment.Type != groupme.File && attachment.Type != "linked_image" {
 			content.Attachments = append(content.Attachments, attachment)
 		}
 	}
@@ -191,7 +191,10 @@ func (gc *GMClient) convertEdit(ctx context.Context, portal *bridgev2.Portal, in
 		if (meta.EditRevisionID != "" && update.RevisionID != "" && compareMessageIDs(meta.EditRevisionID, update.RevisionID) >= 0) || meta.EditedAt > update.UpdatedAt {
 			return result, nil
 		}
-		if meta.NativeContent != nil && reflect.DeepEqual(meta.NativeContent, &update.Message) {
+		if !slices.ContainsFunc(existing, func(part *database.Message) bool {
+			partMeta, _ := part.Metadata.(*MessageMetadata)
+			return partMeta == nil || partMeta.NativeContent == nil || !reflect.DeepEqual(partMeta.NativeContent, &update.Message)
+		}) {
 			// A successful outbound edit echoes through push. Persist its native
 			// revision using the framework, without sending another Matrix edit.
 			for _, part := range existing {
@@ -281,6 +284,24 @@ func (gc *GMClient) convertEdit(ctx context.Context, portal *bridgev2.Portal, in
 
 func isMediaMsgType(msgType event.MessageType) bool {
 	return msgType == event.MsgFile || msgType == event.MsgImage || msgType == event.MsgVideo || msgType == event.MsgAudio
+}
+
+func mediaHash(content *event.MessageEventContent) string {
+	if content == nil || !isMediaMsgType(content.MsgType) || (content.URL == "" && content.File == nil) {
+		return ""
+	}
+	encoded, err := json.Marshal(struct {
+		URL  id.ContentURIString      `json:"url,omitempty"`
+		File *event.EncryptedFileInfo `json:"file,omitempty"`
+	}{
+		URL:  content.URL,
+		File: content.File,
+	})
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
 }
 
 func isExistingMediaPart(portal *bridgev2.Portal, old *database.Message) bool {

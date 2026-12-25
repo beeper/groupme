@@ -97,6 +97,7 @@ type MessageMetadata struct {
 	EditedAt       groupme.Timestamp          `json:"edited_at,omitempty"`
 	Sticker        bool                       `json:"sticker,omitempty"`
 	MsgType        event.MessageType          `json:"msgtype,omitempty"`
+	MediaHash      string                     `json:"media_hash,omitempty"`
 }
 
 func (gc *GMConnector) GetDBMetaTypes() database.MetaTypes {
