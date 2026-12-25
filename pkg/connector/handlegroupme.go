@@ -180,6 +180,7 @@ func (gc *GMClient) convertGroupMeMessageParts(ctx context.Context, portal *brid
 			}
 			if part.Content != nil {
 				meta.MsgType = part.Content.MsgType
+				meta.MediaHash = mediaHash(part.Content)
 			}
 		}
 	}()
