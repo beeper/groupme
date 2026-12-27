@@ -109,7 +109,7 @@ type FileMetadata struct {
 // the group ID, or the conversation ID for DMs. Both
 // native endpoints use X-Access-Token authentication.
 func DownloadFile(ctx context.Context, groupID groupme.ID, fileID, token string) (data []byte, filename, mime string, err error) {
-	meta, dlResp, err := openFile(ctx, groupID, fileID, token, mediaHTTPClient)
+	meta, dlResp, err := openFile(ctx, groupID, fileID, token, mediaHTTPClient, MaxMediaSize)
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -123,17 +123,20 @@ func DownloadFile(ctx context.Context, groupID groupme.ID, fileID, token string)
 }
 
 func OpenFile(ctx context.Context, groupID groupme.ID, fileID, token string) (*MediaStream, error) {
-	meta, dlResp, err := openFile(ctx, groupID, fileID, token, mediaStreamHTTPClient)
+	meta, dlResp, err := openFile(ctx, groupID, fileID, token, mediaStreamHTTPClient, MaxFileSize)
 	if err != nil {
 		return nil, err
 	}
 	return newMediaStream(dlResp, meta.Mime), nil
 }
 
-func openFile(ctx context.Context, groupID groupme.ID, fileID, token string, client *http.Client) (*FileMetadata, *http.Response, error) {
+func openFile(ctx context.Context, groupID groupme.ID, fileID, token string, client *http.Client, maxSize int) (*FileMetadata, *http.Response, error) {
 	meta, err := GetFileMetadata(ctx, groupID, fileID, token)
 	if err != nil {
 		return nil, nil, err
+	}
+	if meta.FileSize > maxSize {
+		return nil, nil, fmt.Errorf("GroupMe file exceeds maximum size (%d > %d)", meta.FileSize, maxSize)
 	}
 	dlReq, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("https://file.groupme.com/v1/%s/files/%s", url.PathEscape(string(groupID)), url.PathEscape(fileID)), nil)
 	if err != nil {
