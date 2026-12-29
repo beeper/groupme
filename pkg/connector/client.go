@@ -278,7 +278,7 @@ func (gc *GMClient) runSession(ctx context.Context) {
 		reactionRefreshes.Add(2)
 		go func() {
 			defer reactionRefreshes.Done()
-			gc.syncReadCheckpoints(ctx)
+			gc.syncReadCheckpoints(ctx, chats)
 			gc.refreshRecentReactions(ctx, chats)
 		}()
 		go func() {

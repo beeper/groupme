@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/bridgev2/simplevent"
 
@@ -177,13 +178,20 @@ func (gc *GMClient) readCheckpointBehind(portalID networkid.PortalID, newest gro
 	return &groupmeext.ReadCheckpoint{ConversationID: conversation, LastReadMessageID: lastRead}
 }
 
-func (gc *GMClient) syncReadCheckpoints(ctx context.Context) {
+func (gc *GMClient) syncReadCheckpoints(ctx context.Context, chats []nativeChat) {
 	receipts, err := groupmeext.GetReadCheckpoints(ctx, gc.activityHTTP, gc.Meta.Token)
 	if err != nil {
 		gc.UserLogin.Log.Warn().Err(err).Msg("Failed to sync GroupMe read checkpoints")
 		return
 	}
+	active := make(map[networkid.PortalKey]struct{}, len(chats))
+	for _, chat := range chats {
+		active[chat.portalKey] = struct{}{}
+	}
 	for _, receipt := range receipts {
+		if _, ok := active[gc.portalForConversation(receipt.ConversationID)]; !ok {
+			continue
+		}
 		if evt := gc.readCheckpointEvent(receipt, true); evt != nil {
 			gc.Main.br.QueueRemoteEvent(gc.UserLogin, evt)
 		}
@@ -314,7 +322,10 @@ type nativeReceipt struct {
 // Override the embedded EventMeta hook: the current SDK prefers this callback
 // over PreHandle, so receipt translation must run here as well.
 func (r *nativeReceipt) PreHandleWithResult(ctx context.Context, portal *bridgev2.Portal) *bridgev2.EventHandlingResult {
-	r.PreHandle(ctx, portal)
+	if !r.resolveTarget(ctx, portal) {
+		res := bridgev2.EventHandlingResultIgnored
+		return &res
+	}
 	return nil
 }
 
@@ -322,32 +333,61 @@ func (r *nativeReceipt) PreHandleWithResult(ctx context.Context, portal *bridgev
 // Translate that native cursor to the preceding visible message inside the
 // portal queue; those records have no Matrix message or mapping.
 func (r *nativeReceipt) PreHandle(ctx context.Context, portal *bridgev2.Portal) {
+	r.resolveTarget(ctx, portal)
+}
+
+func oldestVisibleNativeMessage(ctx context.Context, portal *bridgev2.Portal) (*database.Message, error) {
+	msg, err := portal.Bridge.DB.Message.GetFirstPortalMessage(ctx, portal.PortalKey)
+	if err != nil || msg == nil {
+		return msg, err
+	}
+	if msg.HasFakeMXID() {
+		msg, err = portal.Bridge.DB.Message.GetFirstNonFakePartAfterTime(ctx, portal.PortalKey, msg.Timestamp.Add(-time.Nanosecond))
+		if err != nil || msg == nil {
+			return msg, err
+		}
+	}
+	for msg != nil && isPollVoteID(msg.ID) {
+		msg, err = portal.Bridge.DB.Message.GetFirstNonFakePartAfterTime(ctx, portal.PortalKey, msg.Timestamp)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return msg, nil
+}
+
+func (r *nativeReceipt) resolveTarget(ctx context.Context, portal *bridgev2.Portal) bool {
 	lookup := func(id groupme.ID) bool {
 		mapped, err := portal.Bridge.DB.Message.GetLastPartByID(ctx, portal.Receiver, MakeMessageID(id))
 		return err == nil && mapped != nil && !mapped.HasFakeMXID() && mapped.Room == portal.PortalKey
 	}
-	if lookup(ParseMessageID(r.LastTarget)) {
-		return
+	target := ParseMessageID(r.LastTarget)
+	if lookup(target) {
+		return true
+	}
+	oldest, err := oldestVisibleNativeMessage(ctx, portal)
+	if err == nil && (oldest == nil || compareMessageIDs(target, ParseMessageID(oldest.ID)) <= 0) {
+		return false
 	}
 	var before groupme.ID
 	foundHidden := false
 	for page := 0; page < 2; page++ {
 		messages, err := r.client.fetchMessagePage(ctx, portal.ID, before, "", 100)
 		if err != nil {
-			r.client.UserLogin.Log.Warn().Err(err).Msg("Failed to resolve GroupMe receipt on a hidden record")
-			return
+			r.client.UserLogin.Log.Warn().Err(err).Str("portal_id", string(portal.ID)).Msg("Failed to resolve GroupMe receipt on a hidden record")
+			return true
 		}
 		if len(messages) == 0 {
-			return
+			return true
 		}
 		for _, msg := range messages {
 			if !foundHidden {
-				comparison := compareMessageIDs(msg.ID, ParseMessageID(r.LastTarget))
+				comparison := compareMessageIDs(msg.ID, target)
 				if comparison > 0 {
 					continue
 				}
 				if comparison < 0 || !isHiddenRecord(msg) {
-					return
+					return true
 				}
 				foundHidden = true
 				continue
@@ -357,9 +397,10 @@ func (r *nativeReceipt) PreHandle(ctx context.Context, portal *bridgev2.Portal) 
 			}
 			if lookup(msg.ID) {
 				r.LastTarget = MakeMessageID(msg.ID)
-				return
+				return true
 			}
 		}
 		before = messages[len(messages)-1].ID
 	}
+	return true
 }
