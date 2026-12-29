@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
 	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/bridgev2/simplevent"
 
@@ -115,25 +117,32 @@ func (gc *GMClient) HandleMatrixReadReceipt(ctx context.Context, msg *bridgev2.M
 func (gc *GMClient) readCheckpointEvent(receipt groupmeext.ReadCheckpoint, dedup bool) *nativeReceipt {
 	gc.recordReadCheckpoint(receipt.ConversationID, receipt.LastReadMessageID)
 	key := gc.portalForConversation(receipt.ConversationID)
-	if key.ID == "" || receipt.LastReadMessageID == "" || (dedup && !gc.advanceBridgedReadCheckpoint(receipt.ConversationID, receipt.LastReadMessageID)) {
+	if key.ID == "" || receipt.LastReadMessageID == "" || (dedup && gc.isReadCheckpointBridged(receipt.ConversationID, receipt.LastReadMessageID)) {
 		return nil
 	}
-	return &nativeReceipt{client: gc, Receipt: &simplevent.Receipt{
-		EventMeta: simplevent.EventMeta{Type: bridgev2.RemoteEventReadReceipt, PortalKey: key,
-			Sender: bridgev2.EventSender{IsFromMe: true, Sender: MakeUserID(groupme.ID(gc.Meta.GMID))}},
-		LastTarget: MakeMessageID(receipt.LastReadMessageID),
-	}}
+	cp := receipt
+	return &nativeReceipt{
+		client:     gc,
+		checkpoint: &cp,
+		dedup:      dedup,
+		Receipt: &simplevent.Receipt{
+			EventMeta: simplevent.EventMeta{Type: bridgev2.RemoteEventReadReceipt, PortalKey: key,
+				Sender: bridgev2.EventSender{IsFromMe: true, Sender: MakeUserID(groupme.ID(gc.Meta.GMID))}},
+			LastTarget: MakeMessageID(receipt.LastReadMessageID),
+		},
+	}
 }
 
-func (gc *GMClient) loadReadCheckpoints(ctx context.Context) {
+func (gc *GMClient) loadReadCheckpoints(ctx context.Context) ([]groupmeext.ReadCheckpoint, bool) {
 	receipts, err := groupmeext.GetReadCheckpoints(ctx, gc.activityHTTP, gc.Meta.Token)
 	if err != nil {
 		gc.UserLogin.Log.Warn().Err(err).Msg("Failed to load GroupMe read checkpoints for backfill")
-		return
+		return nil, false
 	}
 	for _, receipt := range receipts {
 		gc.recordReadCheckpoint(receipt.ConversationID, receipt.LastReadMessageID)
 	}
+	return receipts, true
 }
 
 func (gc *GMClient) recordReadCheckpoint(conversation, lastRead groupme.ID) {
@@ -148,6 +157,13 @@ func (gc *GMClient) recordReadCheckpoint(conversation, lastRead groupme.ID) {
 	if existing, ok := gc.readCheckpoints[conversation]; !ok || compareMessageIDs(lastRead, existing) > 0 {
 		gc.readCheckpoints[conversation] = lastRead
 	}
+}
+
+func (gc *GMClient) isReadCheckpointBridged(conversation, lastRead groupme.ID) bool {
+	gc.readCheckpointsMu.Lock()
+	defer gc.readCheckpointsMu.Unlock()
+	existing, ok := gc.bridgedReadCheckpoints[conversation]
+	return ok && compareMessageIDs(lastRead, existing) <= 0
 }
 
 func (gc *GMClient) advanceBridgedReadCheckpoint(conversation, lastRead groupme.ID) bool {
@@ -177,17 +193,89 @@ func (gc *GMClient) readCheckpointBehind(portalID networkid.PortalID, newest gro
 	return &groupmeext.ReadCheckpoint{ConversationID: conversation, LastReadMessageID: lastRead}
 }
 
-func (gc *GMClient) syncReadCheckpoints(ctx context.Context) {
-	receipts, err := groupmeext.GetReadCheckpoints(ctx, gc.activityHTTP, gc.Meta.Token)
-	if err != nil {
-		gc.UserLogin.Log.Warn().Err(err).Msg("Failed to sync GroupMe read checkpoints")
-		return
-	}
-	for _, receipt := range receipts {
-		if evt := gc.readCheckpointEvent(receipt, true); evt != nil {
-			gc.Main.br.QueueRemoteEvent(gc.UserLogin, evt)
+func (gc *GMClient) syncReadCheckpoints(ctx context.Context, result catchUpResult) {
+	receipts := result.checkpoints
+	skipUnbridged := result.hasExisting && result.checkpointsLoaded
+	if !result.checkpointsLoaded {
+		var err error
+		receipts, err = groupmeext.GetReadCheckpoints(ctx, gc.activityHTTP, gc.Meta.Token)
+		if err != nil {
+			gc.UserLogin.Log.Warn().Err(err).Msg("Failed to sync GroupMe read checkpoints")
+			return
+		}
+		for _, receipt := range receipts {
+			gc.recordReadCheckpoint(receipt.ConversationID, receipt.LastReadMessageID)
 		}
 	}
+	var existing map[networkid.PortalKey]struct{}
+	if skipUnbridged {
+		existing = result.existingPortals
+	}
+	deferred := make(map[networkid.PortalKey]struct{}, len(result.deferredNewGroups))
+	for _, chat := range result.deferredNewGroups {
+		deferred[chat.portalKey] = struct{}{}
+	}
+	for _, evt := range gc.readCheckpointSyncEvents(ctx, receipts, result.listed, existing, skipUnbridged, deferred) {
+		gc.Main.br.QueueRemoteEvent(gc.UserLogin, evt)
+	}
+}
+
+func (gc *GMClient) shouldSyncCheckpointPortal(ctx context.Context, key networkid.PortalKey, active map[networkid.PortalKey]struct{}, listed chatList) bool {
+	if _, ok := active[key]; ok {
+		return true
+	}
+	kind, chatID := ParsePortalID(key.ID)
+	switch kind {
+	case PortalTypeDM:
+		return !listed.dmsComplete
+	case PortalTypeGroup:
+		if !listed.groupsComplete {
+			return true
+		}
+		if len(listed.failedSubgroupParents) == 0 {
+			return false
+		}
+		gc.subgroupMu.Lock()
+		parentID := gc.subgroupParents[chatID]
+		gc.subgroupMu.Unlock()
+		if parentID == "" && gc.Main != nil && gc.Main.br != nil && gc.Main.br.DB != nil {
+			if dbPortal, err := gc.Main.br.DB.Portal.GetByKey(ctx, key); err == nil && dbPortal != nil {
+				if meta, ok := dbPortal.Metadata.(*PortalMetadata); ok && meta != nil {
+					parentID = meta.ParentID
+				}
+			}
+		}
+		_, failedParent := listed.failedSubgroupParents[parentID]
+		return failedParent
+	default:
+		return false
+	}
+}
+
+func (gc *GMClient) readCheckpointSyncEvents(ctx context.Context, receipts []groupmeext.ReadCheckpoint, listed chatList, existing map[networkid.PortalKey]struct{}, onlyExisting bool, deferred map[networkid.PortalKey]struct{}) []*nativeReceipt {
+	active := make(map[networkid.PortalKey]struct{}, len(listed.chats))
+	for _, chat := range listed.chats {
+		active[chat.portalKey] = struct{}{}
+	}
+	var events []*nativeReceipt
+	for _, receipt := range receipts {
+		key := gc.portalForConversation(receipt.ConversationID)
+		if key.ID == "" || !gc.shouldSyncCheckpointPortal(ctx, key, active, listed) {
+			continue
+		}
+		if _, isDeferred := deferred[key]; isDeferred {
+			continue
+		}
+		if onlyExisting {
+			if _, ok := existing[key]; !ok {
+				continue
+			}
+		}
+		if evt := gc.readCheckpointEvent(receipt, true); evt != nil {
+			events = append(events, evt)
+		}
+	}
+	return events
 }
 
 // These native events have no groupme-lib handler. Decode only their typed
@@ -282,17 +370,22 @@ func (gc *GMClient) parseActivity(msg groupme.PushMessage) ([]bridgev2.RemoteEve
 		if key.ID == "" || subject.MessageID == "" || (subject.UserID != peer && string(subject.UserID) != gc.Meta.GMID) {
 			return nil, true
 		}
+		var checkpoint *groupmeext.ReadCheckpoint
 		if string(subject.UserID) == gc.Meta.GMID {
 			if conversation, err := gc.conversationID(key.ID); err == nil {
 				gc.recordReadCheckpoint(conversation, subject.MessageID)
-				gc.advanceBridgedReadCheckpoint(conversation, subject.MessageID)
+				checkpoint = &groupmeext.ReadCheckpoint{ConversationID: conversation, LastReadMessageID: subject.MessageID}
 			}
 		}
-		events = append(events, &nativeReceipt{client: gc, Receipt: &simplevent.Receipt{
-			EventMeta: simplevent.EventMeta{Type: bridgev2.RemoteEventReadReceipt, PortalKey: key,
-				Sender: bridgev2.EventSender{IsFromMe: string(subject.UserID) == gc.Meta.GMID, Sender: MakeUserID(subject.UserID)}, Timestamp: subject.ReadAt.ToTime()},
-			LastTarget: MakeMessageID(subject.MessageID),
-		}})
+		events = append(events, &nativeReceipt{
+			client:     gc,
+			checkpoint: checkpoint,
+			Receipt: &simplevent.Receipt{
+				EventMeta: simplevent.EventMeta{Type: bridgev2.RemoteEventReadReceipt, PortalKey: key,
+					Sender: bridgev2.EventSender{IsFromMe: string(subject.UserID) == gc.Meta.GMID, Sender: MakeUserID(subject.UserID)}, Timestamp: subject.ReadAt.ToTime()},
+				LastTarget: MakeMessageID(subject.MessageID),
+			},
+		})
 	case "read_receipt.sync":
 		if msg.Channel() != groupme.UserChannel(groupme.ID(gc.Meta.GMID)) {
 			return nil, true
@@ -308,13 +401,26 @@ func (gc *GMClient) parseActivity(msg groupme.PushMessage) ([]bridgev2.RemoteEve
 
 type nativeReceipt struct {
 	*simplevent.Receipt
-	client *GMClient
+	client     *GMClient
+	checkpoint *groupmeext.ReadCheckpoint
+	dedup      bool
 }
 
 // Override the embedded EventMeta hook: the current SDK prefers this callback
 // over PreHandle, so receipt translation must run here as well.
 func (r *nativeReceipt) PreHandleWithResult(ctx context.Context, portal *bridgev2.Portal) *bridgev2.EventHandlingResult {
-	r.PreHandle(ctx, portal)
+	if r.dedup && r.checkpoint != nil && r.client.isReadCheckpointBridged(r.checkpoint.ConversationID, r.checkpoint.LastReadMessageID) {
+		res := bridgev2.EventHandlingResultIgnored
+		return &res
+	}
+	ignore, markBridged := r.resolveTarget(ctx, portal)
+	if markBridged && r.checkpoint != nil {
+		r.client.advanceBridgedReadCheckpoint(r.checkpoint.ConversationID, r.checkpoint.LastReadMessageID)
+	}
+	if ignore {
+		res := bridgev2.EventHandlingResultIgnored
+		return &res
+	}
 	return nil
 }
 
@@ -322,32 +428,95 @@ func (r *nativeReceipt) PreHandleWithResult(ctx context.Context, portal *bridgev
 // Translate that native cursor to the preceding visible message inside the
 // portal queue; those records have no Matrix message or mapping.
 func (r *nativeReceipt) PreHandle(ctx context.Context, portal *bridgev2.Portal) {
+	_, markBridged := r.resolveTarget(ctx, portal)
+	if markBridged && r.checkpoint != nil {
+		r.client.advanceBridgedReadCheckpoint(r.checkpoint.ConversationID, r.checkpoint.LastReadMessageID)
+	}
+}
+
+func isPermanentReceiptResolveError(ctx context.Context, err error) bool {
+	if ctx.Err() != nil || errors.Is(err, bridgev2.ErrNotLoggedIn) {
+		return false
+	}
+	switch groupMeHTTPStatus(err) {
+	case http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusGone:
+		return true
+	default:
+		return false
+	}
+}
+
+func oldestVisibleNativeMessage(ctx context.Context, portal *bridgev2.Portal) (*database.Message, error) {
+	if portal == nil || portal.Bridge == nil || portal.Bridge.DB == nil {
+		return nil, errors.New("missing bridge database")
+	}
+	msg, err := portal.Bridge.DB.Message.GetFirstPortalMessage(ctx, portal.PortalKey)
+	if err != nil || msg == nil {
+		return msg, err
+	}
+	if msg.HasFakeMXID() {
+		msg, err = portal.Bridge.DB.Message.GetFirstNonFakePartAfterTime(ctx, portal.PortalKey, msg.Timestamp.Add(-time.Nanosecond))
+		if err != nil || msg == nil {
+			return msg, err
+		}
+	}
+	for msg != nil && isPollVoteID(msg.ID) {
+		msg, err = portal.Bridge.DB.Message.GetFirstNonFakePartAfterTime(ctx, portal.PortalKey, msg.Timestamp)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return msg, nil
+}
+
+func newestVisibleNativeMessage(ctx context.Context, portal *bridgev2.Portal) (*database.Message, error) {
+	if portal == nil || portal.Bridge == nil || portal.Bridge.DB == nil {
+		return nil, errors.New("missing bridge database")
+	}
+	msg, err := portal.Bridge.DB.Message.GetLastNonFakePartAtOrBeforeTime(ctx, portal.PortalKey, time.Now().Add(10*time.Second))
+	for err == nil && msg != nil && isPollVoteID(msg.ID) {
+		msg, err = portal.Bridge.DB.Message.GetLastNonFakePartAtOrBeforeTime(ctx, portal.PortalKey, msg.Timestamp.Add(-time.Nanosecond))
+	}
+	return msg, err
+}
+
+func targetWithinBridgedRange(ctx context.Context, portal *bridgev2.Portal, target groupme.ID) bool {
+	newest, err := newestVisibleNativeMessage(ctx, portal)
+	return err == nil && newest != nil && compareMessageIDs(target, ParseMessageID(newest.ID)) <= 0
+}
+
+func (r *nativeReceipt) resolveTarget(ctx context.Context, portal *bridgev2.Portal) (ignore bool, markBridged bool) {
 	lookup := func(id groupme.ID) bool {
 		mapped, err := portal.Bridge.DB.Message.GetLastPartByID(ctx, portal.Receiver, MakeMessageID(id))
 		return err == nil && mapped != nil && !mapped.HasFakeMXID() && mapped.Room == portal.PortalKey
 	}
-	if lookup(ParseMessageID(r.LastTarget)) {
-		return
+	target := ParseMessageID(r.LastTarget)
+	if lookup(target) {
+		return false, true
+	}
+	oldest, err := oldestVisibleNativeMessage(ctx, portal)
+	if err == nil && (oldest == nil || compareMessageIDs(target, ParseMessageID(oldest.ID)) <= 0) {
+		return true, false
 	}
 	var before groupme.ID
 	foundHidden := false
 	for page := 0; page < 2; page++ {
-		messages, err := r.client.fetchMessagePage(ctx, portal.ID, before, "", 100)
+		messages, err := r.client.fetchMessagePagePaced(ctx, portal.ID, before, "", 100)
 		if err != nil {
-			r.client.UserLogin.Log.Warn().Err(err).Msg("Failed to resolve GroupMe receipt on a hidden record")
-			return
+			r.client.UserLogin.Log.Warn().Err(err).Str("portal_id", string(portal.ID)).Msg("Failed to resolve GroupMe receipt on a hidden record")
+			return false, isPermanentReceiptResolveError(ctx, err)
 		}
 		if len(messages) == 0 {
-			return
+			return false, targetWithinBridgedRange(ctx, portal, target)
 		}
 		for _, msg := range messages {
 			if !foundHidden {
-				comparison := compareMessageIDs(msg.ID, ParseMessageID(r.LastTarget))
+				comparison := compareMessageIDs(msg.ID, target)
 				if comparison > 0 {
 					continue
 				}
 				if comparison < 0 || !isHiddenRecord(msg) {
-					return
+					return false, targetWithinBridgedRange(ctx, portal, target)
 				}
 				foundHidden = true
 				continue
@@ -357,9 +526,10 @@ func (r *nativeReceipt) PreHandle(ctx context.Context, portal *bridgev2.Portal) 
 			}
 			if lookup(msg.ID) {
 				r.LastTarget = MakeMessageID(msg.ID)
-				return
+				return false, true
 			}
 		}
 		before = messages[len(messages)-1].ID
 	}
+	return false, targetWithinBridgedRange(ctx, portal, target)
 }

@@ -194,7 +194,17 @@ func TestReadCursorLimitsHistoryScan(t *testing.T) {
 	if err = bridgeDB.Upgrade(ctx); err != nil {
 		t.Fatal(err)
 	}
+	if err = bridgeDB.Ghost.Insert(ctx, &database.Ghost{ID: "9"}); err != nil {
+		t.Fatal(err)
+	}
 	for _, portalID := range []networkid.PortalID{"group:7", "dm:9"} {
+		portal := testMatrixText(portalID).Portal
+		if err = bridgeDB.Portal.Insert(ctx, &database.Portal{PortalKey: portal.PortalKey}); err != nil {
+			t.Fatal(err)
+		}
+		if err = bridgeDB.Message.Insert(ctx, &database.Message{ID: "0", Room: portal.PortalKey, MXID: "$oldest", SenderID: "9"}); err != nil {
+			t.Fatal(err)
+		}
 		for _, target := range []networkid.MessageID{"1", "1000"} {
 			t.Run(fmt.Sprintf("%s/target=%s", portalID, target), func(t *testing.T) {
 				portal := testMatrixText(portalID).Portal
@@ -229,6 +239,9 @@ func TestReadCursorLimitsHistoryScan(t *testing.T) {
 					t.Fatalf("unresolved receipt target=%s requests=%d", receipt.LastTarget, calls)
 				}
 			})
+		}
+		if err = bridgeDB.Message.DeleteAllParts(ctx, portal.Receiver, "0"); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
