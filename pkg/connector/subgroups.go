@@ -61,11 +61,11 @@ func (gc *GMClient) subgroupParent(portal *bridgev2.Portal, subgroupID groupme.I
 	return ""
 }
 
-func (gc *GMClient) listSubgroups(ctx context.Context, parentID groupme.ID) []nativeChat {
+func (gc *GMClient) listSubgroups(ctx context.Context, parentID groupme.ID) ([]nativeChat, bool) {
 	subgroups, err := gc.Client.IndexSubgroups(ctx, parentID)
 	if err != nil {
 		gc.UserLogin.Log.Err(err).Str("parent_id", string(parentID)).Msg("Failed to list GroupMe subgroups")
-		return nil
+		return nil, false
 	}
 	chats := make([]nativeChat, 0, len(subgroups))
 	for _, sub := range subgroups {
@@ -80,7 +80,7 @@ func (gc *GMClient) listSubgroups(ctx context.Context, parentID groupme.ID) []na
 			latestAt:  sub.Messages.LastMessageCreatedAt,
 		})
 	}
-	return chats
+	return chats, true
 }
 
 func (gc *GMClient) subgroupChatInfo(ctx context.Context, portal *bridgev2.Portal, parentID, subgroupID groupme.ID) (*bridgev2.ChatInfo, error) {

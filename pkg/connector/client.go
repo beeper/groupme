@@ -80,6 +80,17 @@ type GMClient struct {
 	pinnedMu       sync.Mutex
 	pinnedChats    []groupme.ID
 	pinnedUpdateMu sync.Mutex
+
+	clientMu sync.RWMutex
+
+	historyMu           sync.Mutex
+	historySem          chan struct{}
+	historyStop         chan struct{}
+	historyStopped      bool
+	historyPace         time.Duration
+	historyBackoffUntil time.Time
+	historyReadyAt      time.Time
+	historyLastAt       time.Time
 }
 
 var _ bridgev2.NetworkAPI = (*GMClient)(nil)
@@ -122,6 +133,7 @@ func (gc *GMClient) Connect(ctx context.Context) {
 		return
 	}
 	gc.tokenRejected.Store(false)
+	gc.reopenHistoryWaits()
 	runCtx, cancel := context.WithCancel(gc.UserLogin.Log.WithContext(gc.Main.br.BackgroundCtx))
 	gc.sessionCancel = cancel
 	done := make(chan struct{})
@@ -167,6 +179,7 @@ func isAuthError(err error) bool {
 
 func (gc *GMClient) rejectToken(err error) {
 	if !gc.tokenRejected.Swap(true) {
+		gc.cancelHistoryWaits()
 		gc.UserLogin.BridgeState.Send(status.BridgeState{
 			StateEvent: status.StateBadCredentials,
 			Error:      "groupme-session-expired",
@@ -266,7 +279,7 @@ func (gc *GMClient) runSession(ctx context.Context) {
 		if channel != userChannel {
 			return
 		}
-		chats, err := gc.catchUp(ctx)
+		result, err := gc.catchUp(ctx)
 		if ctx.Err() != nil {
 			return
 		}
@@ -275,15 +288,31 @@ func (gc *GMClient) runSession(ctx context.Context) {
 			return
 		}
 		gc.UserLogin.BridgeState.Send(status.BridgeState{StateEvent: status.StateConnected})
+		syncDone := make(chan struct{})
 		reactionRefreshes.Add(2)
 		go func() {
 			defer reactionRefreshes.Done()
-			gc.syncReadCheckpoints(ctx)
-			gc.refreshRecentReactions(ctx, chats)
+			func() {
+				defer close(syncDone)
+				gc.syncReadCheckpoints(ctx, result)
+			}()
+			gc.refreshRecentReactions(ctx, result.existingChats)
 		}()
+		if len(result.deferredNewGroups) > 0 {
+			reactionRefreshes.Add(1)
+			go func() {
+				defer reactionRefreshes.Done()
+				select {
+				case <-syncDone:
+				case <-ctx.Done():
+					return
+				}
+				gc.syncDeferredNewGroups(ctx, result.deferredNewGroups)
+			}()
+		}
 		go func() {
 			defer reactionRefreshes.Done()
-			gc.checkMissedMessages(ctx, chats)
+			gc.checkMissedMessages(ctx, result.listed.chats)
 		}()
 	}, func(ctx context.Context, channel string, err error) bool {
 		if channel != userChannel && !groupmeext.IsRejected(err) {
@@ -365,6 +394,9 @@ func (gc *GMClient) syncRemoteProfile(ctx context.Context, me *groupme.User) {
 func (gc *GMClient) disconnectLocked() {
 	if gc.sessionCancel != nil {
 		gc.sessionCancel()
+	}
+	gc.cancelHistoryWaits()
+	if gc.sessionCancel != nil {
 		<-gc.sessionDone
 		gc.sessionCancel = nil
 		gc.sessionDone = nil
@@ -383,16 +415,33 @@ func (gc *GMClient) Disconnect() {
 	}
 }
 
+func (gc *GMClient) apiClient() *groupmeext.Client {
+	if gc.tokenRejected.Load() {
+		return nil
+	}
+	gc.clientMu.RLock()
+	defer gc.clientMu.RUnlock()
+	if gc.Client == nil || gc.Meta == nil || gc.Meta.Token == "" {
+		return nil
+	}
+	return gc.Client
+}
+
 func (gc *GMClient) IsLoggedIn() bool {
-	return gc.Client != nil && gc.Meta.Token != "" && !gc.tokenRejected.Load()
+	return gc.apiClient() != nil
 }
 
 func (gc *GMClient) LogoutRemote(ctx context.Context) {
 	gc.sessionMu.Lock()
 	defer gc.sessionMu.Unlock()
+	gc.tokenRejected.Store(true)
 	gc.disconnectLocked()
-	gc.Meta.Token = ""
+	gc.clientMu.Lock()
+	if gc.Meta != nil {
+		gc.Meta.Token = ""
+	}
 	gc.Client = nil
+	gc.clientMu.Unlock()
 }
 
 func (gc *GMClient) IsThisUser(ctx context.Context, userID networkid.UserID) bool {

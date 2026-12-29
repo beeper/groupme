@@ -19,6 +19,183 @@ import (
 
 var _ bridgev2.BackfillingNetworkAPI = (*GMClient)(nil)
 
+const (
+	groupHistoryConcurrency = 8
+	historyRetryMax         = 4
+	historyPaceMin          = time.Second
+	historyPaceMax          = 8 * time.Second
+	historyPaceIdleReset    = 30 * time.Second
+)
+
+func (gc *GMClient) groupHistorySem() chan struct{} {
+	gc.historyMu.Lock()
+	defer gc.historyMu.Unlock()
+	if gc.historySem == nil {
+		gc.historySem = make(chan struct{}, groupHistoryConcurrency)
+	}
+	return gc.historySem
+}
+
+func (gc *GMClient) historyStopLocked() chan struct{} {
+	if gc.historyStop == nil {
+		gc.historyStop = make(chan struct{})
+		if gc.historyStopped {
+			close(gc.historyStop)
+		}
+	}
+	return gc.historyStop
+}
+
+func (gc *GMClient) cancelHistoryWaits() {
+	gc.historyMu.Lock()
+	defer gc.historyMu.Unlock()
+	if !gc.historyStopped {
+		gc.historyStopped = true
+		if gc.historyStop != nil {
+			close(gc.historyStop)
+		}
+	}
+	gc.historyPace = 0
+	gc.historyBackoffUntil = time.Time{}
+	gc.historyReadyAt = time.Time{}
+	gc.historyLastAt = time.Time{}
+}
+
+func (gc *GMClient) reopenHistoryWaits() {
+	gc.historyMu.Lock()
+	defer gc.historyMu.Unlock()
+	if gc.historyStopped {
+		gc.historyStopped = false
+		gc.historyStop = make(chan struct{})
+	}
+}
+
+func (gc *GMClient) resetIdleHistoryPaceLocked(now time.Time) {
+	if gc.historyPace > 0 && !gc.historyLastAt.IsZero() && now.Sub(gc.historyLastAt) >= historyPaceIdleReset && !now.Before(gc.historyReadyAt) {
+		gc.historyPace = 0
+	}
+}
+
+func (gc *GMClient) currentHistoryPace(kind PortalType) time.Duration {
+	if kind != PortalTypeGroup {
+		return 0
+	}
+	gc.historyMu.Lock()
+	defer gc.historyMu.Unlock()
+	gc.resetIdleHistoryPaceLocked(time.Now())
+	return gc.historyPace
+}
+
+func (gc *GMClient) waitHistorySlot(ctx context.Context) error {
+	for {
+		gc.historyMu.Lock()
+		if gc.historyStopped || !gc.IsLoggedIn() {
+			gc.historyMu.Unlock()
+			return bridgev2.ErrNotLoggedIn
+		}
+		now := time.Now()
+		gc.resetIdleHistoryPaceLocked(now)
+		wait := gc.historyReadyAt.Sub(now)
+		if wait <= 0 {
+			if gc.historyPace > 0 {
+				gc.historyReadyAt = now.Add(gc.historyPace)
+			}
+			gc.historyLastAt = now
+			gc.historyMu.Unlock()
+			return nil
+		}
+		stopCh := gc.historyStopLocked()
+		gc.historyMu.Unlock()
+		timer := time.NewTimer(wait)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-stopCh:
+			timer.Stop()
+			return bridgev2.ErrNotLoggedIn
+		}
+	}
+}
+
+func (gc *GMClient) noteHistoryRateLimit() {
+	gc.historyMu.Lock()
+	defer gc.historyMu.Unlock()
+	if gc.historyStopped {
+		return
+	}
+	now := time.Now()
+	if now.Before(gc.historyBackoffUntil) {
+		return
+	}
+	gc.historyPace = min(max(gc.historyPace*2, historyPaceMin), historyPaceMax)
+	gc.historyBackoffUntil = now.Add(gc.historyPace)
+	if gc.historyReadyAt.Before(gc.historyBackoffUntil) {
+		gc.historyReadyAt = gc.historyBackoffUntil
+	}
+	gc.historyLastAt = gc.historyReadyAt
+}
+
+func (gc *GMClient) noteHistorySuccess() {
+	gc.historyMu.Lock()
+	defer gc.historyMu.Unlock()
+	if gc.historyPace > historyPaceMin && !time.Now().Before(gc.historyBackoffUntil) {
+		gc.historyPace = max(gc.historyPace/2, historyPaceMin)
+	}
+}
+
+func (gc *GMClient) fetchMessagePagePaced(ctx context.Context, portalID networkid.PortalID, before, after groupme.ID, limit int) ([]*groupme.Message, error) {
+	kind, _ := ParsePortalID(portalID)
+	if kind == PortalTypeGroup {
+		gc.historyMu.Lock()
+		if gc.historyStopped || !gc.IsLoggedIn() {
+			gc.historyMu.Unlock()
+			return nil, bridgev2.ErrNotLoggedIn
+		}
+		stopCh := gc.historyStopLocked()
+		gc.historyMu.Unlock()
+		sem := gc.groupHistorySem()
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-stopCh:
+			return nil, bridgev2.ErrNotLoggedIn
+		}
+		if err := gc.waitHistorySlot(ctx); err != nil {
+			return nil, err
+		}
+	} else if !gc.IsLoggedIn() {
+		return nil, bridgev2.ErrNotLoggedIn
+	}
+	messages, err := gc.fetchMessagePage(ctx, portalID, before, after, limit)
+	if kind == PortalTypeGroup {
+		if groupMeHTTPStatus(err) == http.StatusTooManyRequests {
+			gc.noteHistoryRateLimit()
+		} else if err == nil {
+			gc.noteHistorySuccess()
+		}
+	}
+	return messages, err
+}
+
+func (gc *GMClient) fetchMessagePageWithRetry(ctx context.Context, portalID networkid.PortalID, before, after groupme.ID, limit int) ([]*groupme.Message, error) {
+	kind, _ := ParsePortalID(portalID)
+	for attempt := 0; ; attempt++ {
+		messages, err := gc.fetchMessagePagePaced(ctx, portalID, before, after, limit)
+		if kind != PortalTypeGroup || groupMeHTTPStatus(err) != http.StatusTooManyRequests || attempt >= historyRetryMax {
+			return messages, err
+		}
+		zerolog.Ctx(ctx).Warn().
+			Str("portal_id", string(portalID)).
+			Dur("pace", gc.currentHistoryPace(kind)).
+			Int("attempt", attempt+1).
+			Msg("GroupMe rate limited message history fetch, retrying")
+	}
+}
+
 // Native IDs are decimal strings. Compare without assuming they fit in int64.
 func compareMessageIDs(a, b groupme.ID) int {
 	if len(a) < len(b) {
@@ -50,17 +227,21 @@ func (gc *GMClient) nearestNativeMessage(ctx context.Context, portal networkid.P
 // fetchMessagePage normalizes GroupMe's empty-page response and returns newest
 // first. Only groups support after_id (which returns oldest first remotely).
 func (gc *GMClient) fetchMessagePage(ctx context.Context, portalID networkid.PortalID, before, after groupme.ID, limit int) ([]*groupme.Message, error) {
+	client := gc.apiClient()
+	if client == nil {
+		return nil, bridgev2.ErrNotLoggedIn
+	}
 	kind, chatID := ParsePortalID(portalID)
 	var messages []*groupme.Message
 	var err error
 	switch kind {
 	case PortalTypeGroup:
 		var resp groupme.IndexMessagesResponse
-		resp, err = gc.Client.IndexMessages(ctx, chatID, &groupme.IndexMessagesQuery{BeforeID: before, AfterID: after, Limit: limit})
+		resp, err = client.IndexMessages(ctx, chatID, &groupme.IndexMessagesQuery{BeforeID: before, AfterID: after, Limit: limit})
 		messages = resp.Messages
 	case PortalTypeDM:
 		var resp groupme.IndexDirectMessagesResponse
-		resp, err = gc.Client.IndexDirectMessages(ctx, string(chatID), &groupme.IndexDirectMessagesQuery{BeforeID: before})
+		resp, err = client.IndexDirectMessages(ctx, string(chatID), &groupme.IndexDirectMessagesQuery{BeforeID: before})
 		messages = resp.Messages
 	default:
 		return nil, fmt.Errorf("invalid GroupMe portal type")
@@ -147,7 +328,7 @@ func (gc *GMClient) FetchMessages(ctx context.Context, params bridgev2.FetchMess
 		if kind == PortalTypeDM {
 			limit = 20
 		}
-		page, err := gc.fetchMessagePage(ctx, params.Portal.ID, before, after, limit)
+		page, err := gc.fetchMessagePageWithRetry(ctx, params.Portal.ID, before, after, limit)
 		if err != nil {
 			return nil, err
 		}
