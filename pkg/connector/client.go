@@ -266,7 +266,7 @@ func (gc *GMClient) runSession(ctx context.Context) {
 		if channel != userChannel {
 			return
 		}
-		chats, err := gc.catchUp(ctx)
+		listed, err := gc.catchUp(ctx)
 		if ctx.Err() != nil {
 			return
 		}
@@ -278,12 +278,12 @@ func (gc *GMClient) runSession(ctx context.Context) {
 		reactionRefreshes.Add(2)
 		go func() {
 			defer reactionRefreshes.Done()
-			gc.syncReadCheckpoints(ctx, chats)
-			gc.refreshRecentReactions(ctx, chats)
+			gc.syncReadCheckpoints(ctx, listed)
+			gc.refreshRecentReactions(ctx, listed.chats)
 		}()
 		go func() {
 			defer reactionRefreshes.Done()
-			gc.checkMissedMessages(ctx, chats)
+			gc.checkMissedMessages(ctx, listed.chats)
 		}()
 	}, func(ctx context.Context, channel string, err error) bool {
 		if channel != userChannel && !groupmeext.IsRejected(err) {

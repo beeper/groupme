@@ -16,6 +16,8 @@ import (
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/bridgev2/simplevent"
+
+	"github.com/beeper/groupme/pkg/groupmeext"
 )
 
 func TestOutgoingReadReceiptVisibility(t *testing.T) {
@@ -243,5 +245,223 @@ func TestReadCursorLimitsHistoryScan(t *testing.T) {
 		if err = bridgeDB.Message.DeleteAllParts(ctx, portal.Receiver, "0"); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestReadCursorSkipsUnresolvableTargets(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Unix(1000, 0)
+	for _, tc := range []struct {
+		name         string
+		messages     []*database.Message
+		target       networkid.MessageID
+		wantIgnored  bool
+		wantRequests int
+	}{
+		{
+			name:         "empty portal",
+			target:       "100",
+			wantIgnored:  true,
+			wantRequests: 0,
+		},
+		{
+			name: "only fake and poll-vote rows",
+			messages: []*database.Message{
+				{ID: "10", MXID: "~fake:1", Timestamp: t0},
+				{ID: "poll-vote:$v1", MXID: "$v1", Timestamp: t0.Add(time.Second)},
+			},
+			target:       "100",
+			wantIgnored:  true,
+			wantRequests: 0,
+		},
+		{
+			name: "target older than oldest visible after fake and poll-vote rows",
+			messages: []*database.Message{
+				{ID: "10", MXID: "~fake:1", Timestamp: t0},
+				{ID: "poll-vote:$v1", MXID: "$v1", Timestamp: t0.Add(time.Second)},
+				{ID: "100", MXID: "$visible", Timestamp: t0.Add(2 * time.Second)},
+			},
+			target:       "50",
+			wantIgnored:  true,
+			wantRequests: 0,
+		},
+		{
+			name: "target just below oldest visible",
+			messages: []*database.Message{
+				{ID: "10", MXID: "~fake:1", Timestamp: t0},
+				{ID: "poll-vote:$v1", MXID: "$v1", Timestamp: t0.Add(time.Second)},
+				{ID: "100", MXID: "$visible", Timestamp: t0.Add(2 * time.Second)},
+			},
+			target:       "99",
+			wantIgnored:  true,
+			wantRequests: 0,
+		},
+		{
+			name: "target equal to unmapped oldest visible",
+			messages: []*database.Message{
+				{ID: "100", PartID: "1", MXID: "$visible", Timestamp: t0},
+				{ID: "100", PartID: "2", MXID: "~fake:tail", Timestamp: t0.Add(time.Second)},
+			},
+			target:       "100",
+			wantIgnored:  true,
+			wantRequests: 0,
+		},
+		{
+			name: "target newer than oldest visible scans history",
+			messages: []*database.Message{
+				{ID: "10", MXID: "~fake:1", Timestamp: t0},
+				{ID: "poll-vote:$v1", MXID: "$v1", Timestamp: t0.Add(time.Second)},
+				{ID: "100", MXID: "$visible", Timestamp: t0.Add(2 * time.Second)},
+			},
+			target:       "101",
+			wantIgnored:  false,
+			wantRequests: 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := dbutil.NewWithDialect(filepath.Join(t.TempDir(), "receipts.db")+"?_foreign_keys=on", "sqlite3")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = db.Close() })
+			gc := dmTestClient()
+			bridgeDB := database.New("", gc.Main.GetDBMetaTypes(), db)
+			if err = bridgeDB.Upgrade(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err = bridgeDB.Ghost.Insert(ctx, &database.Ghost{ID: "9"}); err != nil {
+				t.Fatal(err)
+			}
+			portal := testMatrixText("group:7").Portal
+			portal.Bridge = &bridgev2.Bridge{DB: bridgeDB}
+			if err = bridgeDB.Portal.Insert(ctx, &database.Portal{PortalKey: portal.PortalKey}); err != nil {
+				t.Fatal(err)
+			}
+			for _, msg := range tc.messages {
+				row := *msg
+				row.Room = portal.PortalKey
+				row.SenderID = "9"
+				if err = bridgeDB.Message.Insert(ctx, &row); err != nil {
+					t.Fatal(err)
+				}
+			}
+			calls := 0
+			mockGroupMe(t, func(r *http.Request) (int, string) {
+				calls++
+				return 304, `{"meta":{"code":304}}`
+			})
+			r := &nativeReceipt{client: gc, Receipt: &simplevent.Receipt{LastTarget: tc.target}}
+			res := r.PreHandleWithResult(ctx, portal)
+			gotIgnored := res != nil && *res == bridgev2.EventHandlingResultIgnored
+			if gotIgnored != tc.wantIgnored || calls != tc.wantRequests {
+				t.Fatalf("ignored=%v (res=%v) requests=%d, want ignored=%v requests=%d", gotIgnored, res, calls, tc.wantIgnored, tc.wantRequests)
+			}
+		})
+	}
+}
+
+func TestSyncReadCheckpointsActiveChatFilter(t *testing.T) {
+	receipts := []groupmeext.ReadCheckpoint{
+		{ConversationID: "7", LastReadMessageID: "101"},
+		{ConversationID: "71", LastReadMessageID: "102"},
+		{ConversationID: "8", LastReadMessageID: "103"},
+		{ConversationID: "9+20", LastReadMessageID: "104"},
+		{ConversationID: "10+20", LastReadMessageID: "105"},
+		{ConversationID: "9+30", LastReadMessageID: "106"},
+		{ConversationID: "7", LastReadMessageID: ""},
+	}
+	for _, tc := range []struct {
+		name              string
+		groupsStatus      int
+		subgroupsStatus   int
+		chatsStatus       int
+		wantGroupsDone    bool
+		wantSubgroupsDone bool
+		wantDMsDone       bool
+		wantPortals       []networkid.PortalID
+	}{
+		{
+			name:              "full list",
+			groupsStatus:      200,
+			subgroupsStatus:   200,
+			chatsStatus:       200,
+			wantGroupsDone:    true,
+			wantSubgroupsDone: true,
+			wantDMsDone:       true,
+			wantPortals:       []networkid.PortalID{"group:7", "group:71", "dm:9"},
+		},
+		{
+			name:              "groups soft failure bypasses group filter",
+			groupsStatus:      400,
+			subgroupsStatus:   200,
+			chatsStatus:       200,
+			wantGroupsDone:    false,
+			wantSubgroupsDone: false,
+			wantDMsDone:       true,
+			wantPortals:       []networkid.PortalID{"group:7", "group:71", "group:8", "dm:9"},
+		},
+		{
+			name:              "subgroups soft failure bypasses group filter",
+			groupsStatus:      200,
+			subgroupsStatus:   500,
+			chatsStatus:       200,
+			wantGroupsDone:    true,
+			wantSubgroupsDone: false,
+			wantDMsDone:       true,
+			wantPortals:       []networkid.PortalID{"group:7", "group:71", "group:8", "dm:9"},
+		},
+		{
+			name:              "dms soft failure bypasses dm filter",
+			groupsStatus:      200,
+			subgroupsStatus:   200,
+			chatsStatus:       400,
+			wantGroupsDone:    true,
+			wantSubgroupsDone: true,
+			wantDMsDone:       false,
+			wantPortals:       []networkid.PortalID{"group:7", "group:71", "dm:9", "dm:10"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mockGroupMe(t, func(r *http.Request) (int, string) {
+				switch r.URL.Path {
+				case "/v3/groups":
+					if tc.groupsStatus != 200 {
+						return tc.groupsStatus, fmt.Sprintf(`{"meta":{"code":%d,"errors":["failed"]}}`, tc.groupsStatus)
+					}
+					return 200, `{"response":[{"id":"7","children_count":1,"messages":{"last_message_id":"101","last_message_created_at":1000}}],"meta":{"code":200}}`
+				case "/v3/groups/7/subgroups":
+					if tc.subgroupsStatus != 200 {
+						return tc.subgroupsStatus, fmt.Sprintf(`{"meta":{"code":%d,"errors":["failed"]}}`, tc.subgroupsStatus)
+					}
+					return 200, `{"response":[{"id":"71","messages":{"last_message_id":"102","last_message_created_at":1000}}],"meta":{"code":200}}`
+				case "/v3/chats":
+					if tc.chatsStatus != 200 {
+						return tc.chatsStatus, fmt.Sprintf(`{"meta":{"code":%d,"errors":["failed"]}}`, tc.chatsStatus)
+					}
+					return 200, `{"response":[{"other_user":{"id":"9"},"last_message":{"id":"104","created_at":1000,"sender_id":"9"}}],"meta":{"code":200}}`
+				default:
+					t.Fatalf("unexpected request: %s %s", r.Method, r.URL)
+					return 500, ""
+				}
+			})
+			gc := dmTestClient()
+			listed, err := gc.listChats(context.Background())
+			if err != nil {
+				t.Fatalf("listChats failed: %v", err)
+			}
+			if listed.groupsComplete != tc.wantGroupsDone || listed.subgroupsComplete != tc.wantSubgroupsDone || listed.dmsComplete != tc.wantDMsDone {
+				t.Fatalf("completeness=(groups:%v subgroups:%v dms:%v), want=(groups:%v subgroups:%v dms:%v)",
+					listed.groupsComplete, listed.subgroupsComplete, listed.dmsComplete,
+					tc.wantGroupsDone, tc.wantSubgroupsDone, tc.wantDMsDone)
+			}
+			events := gc.readCheckpointSyncEvents(receipts, listed)
+			gotPortals := make([]networkid.PortalID, 0, len(events))
+			for _, evt := range events {
+				gotPortals = append(gotPortals, evt.PortalKey.ID)
+			}
+			if !reflect.DeepEqual(gotPortals, tc.wantPortals) {
+				t.Fatalf("synced checkpoint portals=%v, want %v", gotPortals, tc.wantPortals)
+			}
+		})
 	}
 }

@@ -178,24 +178,38 @@ func (gc *GMClient) readCheckpointBehind(portalID networkid.PortalID, newest gro
 	return &groupmeext.ReadCheckpoint{ConversationID: conversation, LastReadMessageID: lastRead}
 }
 
-func (gc *GMClient) syncReadCheckpoints(ctx context.Context, chats []nativeChat) {
+func (gc *GMClient) syncReadCheckpoints(ctx context.Context, listed chatList) {
 	receipts, err := groupmeext.GetReadCheckpoints(ctx, gc.activityHTTP, gc.Meta.Token)
 	if err != nil {
 		gc.UserLogin.Log.Warn().Err(err).Msg("Failed to sync GroupMe read checkpoints")
 		return
 	}
-	active := make(map[networkid.PortalKey]struct{}, len(chats))
-	for _, chat := range chats {
+	for _, evt := range gc.readCheckpointSyncEvents(receipts, listed) {
+		gc.Main.br.QueueRemoteEvent(gc.UserLogin, evt)
+	}
+}
+
+func (gc *GMClient) readCheckpointSyncEvents(receipts []groupmeext.ReadCheckpoint, listed chatList) []*nativeReceipt {
+	active := make(map[networkid.PortalKey]struct{}, len(listed.chats))
+	for _, chat := range listed.chats {
 		active[chat.portalKey] = struct{}{}
 	}
+	var events []*nativeReceipt
 	for _, receipt := range receipts {
-		if _, ok := active[gc.portalForConversation(receipt.ConversationID)]; !ok {
+		key := gc.portalForConversation(receipt.ConversationID)
+		if key.ID == "" {
 			continue
 		}
+		if kind, _ := ParsePortalID(key.ID); listed.sourceComplete(kind) {
+			if _, ok := active[key]; !ok {
+				continue
+			}
+		}
 		if evt := gc.readCheckpointEvent(receipt, true); evt != nil {
-			gc.Main.br.QueueRemoteEvent(gc.UserLogin, evt)
+			events = append(events, evt)
 		}
 	}
+	return events
 }
 
 // These native events have no groupme-lib handler. Decode only their typed

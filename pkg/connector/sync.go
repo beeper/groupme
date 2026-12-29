@@ -51,36 +51,65 @@ type nativeChat struct {
 	dmPartner    *groupme.User
 }
 
-func (gc *GMClient) listChats(ctx context.Context) ([]nativeChat, error) {
-	var chats []nativeChat
+type chatList struct {
+	chats             []nativeChat
+	groupsComplete    bool
+	subgroupsComplete bool
+	dmsComplete       bool
+}
+
+func (cl chatList) sourceComplete(kind PortalType) bool {
+	switch kind {
+	case PortalTypeGroup:
+		return cl.groupsComplete && cl.subgroupsComplete
+	case PortalTypeDM:
+		return cl.dmsComplete
+	default:
+		return false
+	}
+}
+
+func (gc *GMClient) listChats(ctx context.Context) (chatList, error) {
+	listed := chatList{
+		groupsComplete:    true,
+		subgroupsComplete: true,
+		dmsComplete:       true,
+	}
 
 	groups, err := gc.Client.IndexAllGroups(ctx)
 	if err != nil {
 		if isAuthError(err) || isTransientConnectError(err) {
-			return nil, fmt.Errorf("failed to list GroupMe groups: %w", err)
+			return chatList{}, fmt.Errorf("failed to list GroupMe groups: %w", err)
 		}
+		listed.groupsComplete = false
+		listed.subgroupsComplete = false
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to list GroupMe groups")
 	}
 	for _, group := range groups {
 		if group == nil || len(group.ID) == 0 {
 			continue
 		}
-		chats = append(chats, nativeChat{
+		listed.chats = append(listed.chats, nativeChat{
 			portalKey: gc.portalKeyForGroup(group.ID),
 			kind:      "group",
 			latestID:  group.Messages.LastMessageID,
 			latestAt:  group.Messages.LastMessageCreatedAt,
 		})
 		if group.ChildrenCount > 0 {
-			chats = append(chats, gc.listSubgroups(ctx, group.ID)...)
+			subgroups, ok := gc.listSubgroups(ctx, group.ID)
+			if !ok {
+				listed.subgroupsComplete = false
+			}
+			listed.chats = append(listed.chats, subgroups...)
 		}
 	}
 
 	dms, err := gc.Client.IndexAllChats(ctx)
 	if err != nil {
 		if isAuthError(err) || isTransientConnectError(err) {
-			return nil, fmt.Errorf("failed to list GroupMe DM chats: %w", err)
+			return chatList{}, fmt.Errorf("failed to list GroupMe DM chats: %w", err)
 		}
+		listed.dmsComplete = false
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to list GroupMe DM chats")
 	}
 	for _, dm := range dms {
@@ -91,44 +120,44 @@ func (gc *GMClient) listChats(ctx context.Context) ([]nativeChat, error) {
 		if dm.LastMessage != nil {
 			chat.latestID, chat.latestAt, chat.latestSender = dm.LastMessage.ID, dm.LastMessage.CreatedAt, dm.LastMessage.SenderID
 		}
-		chats = append(chats, chat)
+		listed.chats = append(listed.chats, chat)
 	}
-	return chats, nil
+	return listed, nil
 }
 
 // catchUp runs on user-channel subscription, including reconnects, while that
 // channel's live pushes are held. It only queues work so they are not held for
 // long. DM info reuses the listing rather than paging it again for every DM,
 // and block state is applied once by syncBlockedUsers rather than per DM.
-func (gc *GMClient) catchUp(ctx context.Context) ([]nativeChat, error) {
+func (gc *GMClient) catchUp(ctx context.Context) (chatList, error) {
 	ctx = gc.UserLogin.Log.With().Str("action", "catch up").Logger().WithContext(ctx)
 	checkpointsLoaded := make(chan struct{})
 	go func() {
 		defer close(checkpointsLoaded)
 		gc.loadReadCheckpoints(ctx)
 	}()
-	var chats []nativeChat
+	var listed chatList
 	err := gc.retryConnect(ctx, func() (err error) {
-		chats, err = gc.listChats(ctx)
+		listed, err = gc.listChats(ctx)
 		return err
 	})
 	<-checkpointsLoaded
 	if err != nil {
-		return nil, err
+		return chatList{}, err
 	}
 	gc.syncBlockedUsers(ctx)
 	gc.syncPinnedChats(ctx)
-	zerolog.Ctx(ctx).Info().Int("chat_count", len(chats)).Msg("Syncing GroupMe chats")
-	for _, chat := range chats {
+	zerolog.Ctx(ctx).Info().Int("chat_count", len(listed.chats)).Msg("Syncing GroupMe chats")
+	for _, chat := range listed.chats {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return chatList{}, ctx.Err()
 		}
 		gc.Main.br.QueueRemoteEvent(gc.UserLogin, gc.chatResync(chat, func(ctx context.Context, latest *database.Message) (bool, error) {
 			return gc.chatNeedsBackfill(ctx, chat, latest)
 		}))
 		gc.subscribeToChat(chat.portalKey.ID)
 	}
-	return chats, nil
+	return listed, nil
 }
 
 func (gc *GMClient) chatResync(chat nativeChat, checkNeedsBackfill func(context.Context, *database.Message) (bool, error)) *simplevent.ChatResync {
@@ -177,7 +206,7 @@ func (gc *GMClient) checkMissedMessages(ctx context.Context, caughtUp []nativeCh
 			return
 		case <-ticker.C:
 		}
-		chats, err := gc.listChats(ctx)
+		listed, err := gc.listChats(ctx)
 		if ctx.Err() != nil {
 			return
 		} else if err != nil {
@@ -189,7 +218,7 @@ func (gc *GMClient) checkMissedMessages(ctx context.Context, caughtUp []nativeCh
 			continue
 		}
 		missed := false
-		for _, chat := range chats {
+		for _, chat := range listed.chats {
 			if ctx.Err() != nil {
 				return
 			}
