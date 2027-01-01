@@ -285,21 +285,22 @@ func (gc *GMClient) handleActivity(ctx context.Context, msg groupme.PushMessage)
 	events, handled := gc.parseActivity(msg)
 	if !handled {
 		data := msg.Data()
+		if len(data) == 0 {
+			return false
+		}
 		typ, _ := data["type"].(string)
-		if typ != "ping" && (typ == "" || groupme.RealTimeHandlers[typ] == nil || data["subject"] == nil) && gc.UserLogin != nil {
+		if typ != "ping" && (typ == "" || groupme.RealTimeHandlers[typ] == nil || data["subject"] == nil) {
 			if evt := gc.UserLogin.Log.Debug(); evt.Enabled() {
-				evt = evt.
+				raw, _ := json.Marshal(data)
+				evt.
 					Str("push_type", typ).
 					Str("channel", msg.Channel()).
 					Bool("has_handler", groupme.RealTimeHandlers[typ] != nil).
-					Bool("has_subject", data["subject"] != nil)
-				if raw, err := json.Marshal(data); err == nil {
-					evt = evt.Strs("data_shape", shape.JSON(raw, 3))
-				} else {
-					evt = evt.Strs("data_keys", shape.Keys(data))
-				}
-				evt.Msg("Unhandled GroupMe push payload")
+					Bool("has_subject", data["subject"] != nil).
+					Strs("data_shape", shape.JSON(raw, 3)).
+					Msg("Unhandled GroupMe push payload")
 			}
+			return true
 		}
 		return false
 	}
@@ -335,9 +336,6 @@ func (gc *GMClient) parseActivity(msg groupme.PushMessage) ([]bridgev2.RemoteEve
 	}
 	raw, err := json.Marshal(msg.Data())
 	if err != nil {
-		if gc.UserLogin != nil {
-			gc.UserLogin.Log.Warn().Err(err).Str("push_type", typ).Strs("data_keys", shape.Keys(msg.Data())).Msg("Failed to encode GroupMe activity push")
-		}
 		return nil, true
 	}
 	var data struct {
@@ -351,10 +349,8 @@ func (gc *GMClient) parseActivity(msg groupme.PushMessage) ([]bridgev2.RemoteEve
 			Receipts  []groupmeext.ReadCheckpoint `json:"receipts"`
 		} `json:"subject"`
 	}
-	if err = json.Unmarshal(raw, &data); err != nil {
-		if gc.UserLogin != nil {
-			gc.UserLogin.Log.Warn().Err(err).Str("push_type", typ).Strs("data_shape", shape.JSON(raw, 4)).Msg("Failed to decode GroupMe activity push")
-		}
+	if json.Unmarshal(raw, &data) != nil {
+		gc.UserLogin.Log.Warn().Str("push_type", typ).Strs("data_shape", shape.JSON(raw, 4)).Msg("Failed to decode GroupMe activity push")
 		return nil, true
 	}
 	var events []bridgev2.RemoteEvent

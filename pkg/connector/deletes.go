@@ -57,7 +57,7 @@ func (gc *GMClient) messageDeleteEvent(msg groupme.Message) (*simplevent.Message
 	key := gc.portalKeyForMessage(&msg)
 	if err := json.Unmarshal(msg.Event.Data, &data); err != nil || data.MessageID == "" || key.ID == "" {
 		gc.UserLogin.Log.Warn().
-			Err(err).
+			Bool("decode_error", err != nil).
 			Strs("event_data_shape", shape.JSON(msg.Event.Data, 3)).
 			Bool("has_message_id", data.MessageID != "").
 			Bool("has_portal", key.ID != "").

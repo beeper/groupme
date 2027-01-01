@@ -1,6 +1,7 @@
 package connector
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -259,6 +260,9 @@ func (gc *GMClient) fetchMessagePage(ctx context.Context, portalID networkid.Por
 	}
 	for _, msg := range messages {
 		if msg == nil || msg.ID == "" {
+			if msg != nil && msg.Event != nil {
+				return nil, fmt.Errorf("GroupMe history response is missing a message ID (event_type=%s, shape=%s)", msg.Event.Type, cmp.Or(strings.Join(shape.JSON(msg.Event.Data, 3), ","), "empty"))
+			}
 			return nil, fmt.Errorf("GroupMe history response is missing a message ID")
 		}
 		if msg.UserID != "" {
@@ -286,7 +290,7 @@ func (gc *GMClient) fetchMessagePage(ctx context.Context, portalID networkid.Por
 					Str("sender_type", string(msg.SenderType)).
 					Bool("system", msg.System)
 				if msg.Event != nil {
-					evt = evt.Str("event_type", msg.Event.Type)
+					evt = evt.Str("native_event_type", msg.Event.Type)
 					if len(msg.Event.Data) > 0 {
 						evt = evt.Strs("event_data_shape", shape.JSON(msg.Event.Data, 3))
 					}
@@ -363,7 +367,7 @@ func (gc *GMClient) FetchMessages(ctx context.Context, params bridgev2.FetchMess
 					Str("sender_type", string(msg.SenderType)).
 					Bool("system", msg.System)
 				if msg.Event != nil {
-					evt = evt.Str("event_type", msg.Event.Type)
+					evt = evt.Str("native_event_type", msg.Event.Type)
 					if len(msg.Event.Data) > 0 {
 						evt = evt.Strs("event_data_shape", shape.JSON(msg.Event.Data, 3))
 					}
@@ -403,6 +407,7 @@ func (gc *GMClient) FetchMessages(ctx context.Context, params bridgev2.FetchMess
 		if err != nil {
 			return nil, err
 		}
+		gc.logUnknownReactions(zerolog.Ctx(ctx), msg)
 		resp.Messages = append(resp.Messages, &bridgev2.BackfillMessage{
 			ConvertedMessage: converted, ID: MakeMessageID(msg.ID), Sender: sender,
 			Timestamp: msg.CreatedAt.ToTime(), Reactions: gc.messageReactions(msg).ToBackfill(),

@@ -1,14 +1,12 @@
 package groupmeext
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
-
-	"github.com/rs/zerolog"
-	"go.mau.fi/util/shape"
 )
 
 // DM "message requests": a DM from someone GroupMe doesn't consider a
@@ -42,18 +40,14 @@ func ChatRequiresApproval(ctx context.Context, hc *http.Client, token, conversat
 	if resp.StatusCode != http.StatusOK {
 		return false, &HTTPError{Request: "fetching chat", StatusCode: resp.StatusCode}
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
-	if err != nil {
-		return false, fmt.Errorf("decoding chat: %w", err)
-	}
+	var raw bytes.Buffer
 	var parsed struct {
 		Response struct {
 			RequiresApproval bool `json:"requires_approval"`
 		} `json:"response"`
 	}
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		zerolog.Ctx(ctx).Warn().Err(err).Strs("response_shape", shape.JSON(raw, 3)).Msg("Failed to decode GroupMe chat approval response")
-		return false, fmt.Errorf("decoding chat: %w", err)
+	if err := json.NewDecoder(io.TeeReader(io.LimitReader(resp.Body, 1024*1024), &raw)).Decode(&parsed); err != nil {
+		return false, fmt.Errorf("decoding chat (shape=%s): %w", formatJSONShape(raw.Bytes(), 3), err)
 	}
 	return parsed.Response.RequiresApproval, nil
 }

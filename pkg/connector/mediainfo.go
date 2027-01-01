@@ -17,6 +17,7 @@
 package connector
 
 import (
+	"bytes"
 	"encoding/json"
 	"math"
 	"mime"
@@ -122,14 +123,15 @@ func calendarEventLink(log *zerolog.Logger, msg *groupme.Message) string {
 		URL string `json:"url"`
 	}
 	if err := json.Unmarshal(msg.Event.Data, &data); err != nil {
-		log.Warn().Err(err).Str("event_type", msg.Event.Type).Strs("event_data_shape", shape.JSON(msg.Event.Data, 3)).Msg("Failed to parse GroupMe calendar event data")
+		log.Warn().Str("event_type", msg.Event.Type).Strs("event_data_shape", shape.JSON(msg.Event.Data, 3)).Msg("Failed to parse GroupMe calendar event data")
 		return ""
 	}
 	if data.URL == "" {
+		log.Debug().Str("event_type", msg.Event.Type).Strs("event_data_shape", shape.JSON(msg.Event.Data, 3)).Msg("GroupMe calendar event missing URL")
 		return ""
 	}
 	if !strings.HasPrefix(data.URL, "https://") {
-		log.Warn().Str("event_type", msg.Event.Type).Str("url_shape", shape.URL(data.URL)).Msg("Ignoring GroupMe calendar event link with unexpected URL")
+		log.Warn().Str("event_type", msg.Event.Type).Strs("event_data_shape", shape.JSON(msg.Event.Data, 3)).Msg("Ignoring GroupMe calendar event link with unexpected URL")
 		return ""
 	}
 	return data.URL
@@ -145,8 +147,8 @@ func albumAttachments(log *zerolog.Logger, msg *groupme.Message) []*groupme.Atta
 			MediaURLs  []string `json:"media_urls"`
 		} `json:"album"`
 	}
-	if err := json.Unmarshal(msg.Event.Data, &data); err != nil {
-		log.Warn().Err(err).Str("event_type", msg.Event.Type).Strs("event_data_shape", shape.JSON(msg.Event.Data, 3)).Msg("Failed to parse GroupMe album event data")
+	if err := json.Unmarshal(msg.Event.Data, &data); err != nil || len(data.Album.MediaURLs) == 0 {
+		log.Warn().Bool("decode_error", err != nil).Str("event_type", msg.Event.Type).Strs("event_data_shape", shape.JSON(msg.Event.Data, 3)).Msg("Failed to parse GroupMe album event data")
 		return nil
 	}
 	var atts []*groupme.Attachment
@@ -161,7 +163,7 @@ func albumAttachments(log *zerolog.Logger, msg *groupme.Message) []*groupme.Atta
 				attType = groupme.Video
 			case "", "image":
 			default:
-				log.Debug().Str("media_type", data.Album.MediaTypes[i]).Str("url_shape", shape.URL(mediaURL)).Msg("Unknown GroupMe album media type")
+				log.Debug().Str("media_type", data.Album.MediaTypes[i]).Msg("Unknown GroupMe album media type")
 			}
 		}
 		atts = append(atts, &groupme.Attachment{Type: attType, URL: mediaURL})
@@ -172,31 +174,40 @@ func albumAttachments(log *zerolog.Logger, msg *groupme.Message) []*groupme.Atta
 // Matrix voice waveforms range from 0 to 1024; GroupMe peaks from 0 to 1.
 const waveformScale = 1024
 
-func addVoiceNoteInfo(content *event.MessageEventContent, att *groupme.Attachment) {
+func addVoiceNoteInfo(content *event.MessageEventContent, att *groupme.Attachment) bool {
 	if content.Info == nil {
 		content.Info = &event.FileInfo{}
 	}
 	content.Info.Duration = int(att.Duration * 1000)
 	content.MSC3245Voice = &event.MSC3245Voice{}
 	content.MSC1767Audio = &event.MSC1767Audio{Duration: content.Info.Duration}
-	for _, peak := range parsePeaks(att.Peaks) {
+	peaks, ok := parsePeaks(att.Peaks)
+	for _, peak := range peaks {
 		content.MSC1767Audio.Waveform = append(content.MSC1767Audio.Waveform, int(math.Round(min(max(peak, 0), 1)*waveformScale)))
 	}
+	return ok
 }
 
-func parsePeaks(raw json.RawMessage) []float64 {
+func parsePeaks(raw json.RawMessage) ([]float64, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, true
+	}
 	var encoded string
-	if json.Unmarshal(raw, &encoded) == nil {
+	if json.Unmarshal(trimmed, &encoded) == nil {
 		// Live DM events send comma-separated peaks without array brackets.
 		encoded = strings.TrimSpace(encoded)
+		if encoded == "" {
+			return nil, true
+		}
 		if !strings.HasPrefix(encoded, "[") {
 			encoded = "[" + encoded + "]"
 		}
-		raw = json.RawMessage(encoded)
+		trimmed = []byte(encoded)
 	}
 	var peaks []float64
-	_ = json.Unmarshal(raw, &peaks)
-	return peaks
+	err := json.Unmarshal(trimmed, &peaks)
+	return peaks, err == nil
 }
 
 func voiceNoteAttachment(content *event.MessageEventContent, uploaded *groupmeext.UploadedMedia) *groupme.Attachment {

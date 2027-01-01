@@ -5,14 +5,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"time"
 
-	"github.com/rs/zerolog"
 	"go.mau.fi/util/shape"
 
 	"github.com/beeper/groupme-lib"
@@ -64,7 +62,6 @@ func streamMediaURL(ctx context.Context, mediaURL, token string) (*MediaStream, 
 func openMediaURL(ctx context.Context, mediaURL, token string, stream bool) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, NormalizeMediaURL(mediaURL), nil)
 	if err != nil {
-		zerolog.Ctx(ctx).Warn().Str("url_shape", shape.URL(mediaURL)).Msg("Invalid GroupMe media URL")
 		return nil, fmt.Errorf("invalid GroupMe media URL")
 	}
 	if token != "" {
@@ -152,30 +149,23 @@ func GetFileMetadata(ctx context.Context, groupID groupme.ID, fileID, token stri
 	}
 	defer metaResp.Body.Close()
 
-	raw, err := io.ReadAll(io.LimitReader(metaResp.Body, 1024*1024))
-	if err != nil {
-		return nil, fmt.Errorf("failed to decode file metadata: %w", err)
-	}
+	var raw bytes.Buffer
 	var meta []struct {
 		Meta     int          `json:"meta"`
 		FileData FileMetadata `json:"file_data"`
 	}
-	if err := json.Unmarshal(raw, &meta); err != nil {
-		zerolog.Ctx(ctx).Warn().Err(err).Strs("response_shape", shape.JSON(raw, 4)).Msg("Failed to decode GroupMe file metadata")
-		return nil, fmt.Errorf("failed to decode file metadata: %w", err)
+	if err := json.NewDecoder(io.TeeReader(io.LimitReader(metaResp.Body, 1024*1024), &raw)).Decode(&meta); err != nil {
+		return nil, fmt.Errorf("failed to decode file metadata (shape=%s): %w", formatJSONShape(raw.Bytes(), 4), err)
 	}
 	switch {
 	case len(meta) != 1:
-		zerolog.Ctx(ctx).Warn().Int("entry_count", len(meta)).Strs("response_shape", shape.JSON(raw, 4)).Msg("Unexpected GroupMe file metadata response")
-		return nil, fmt.Errorf("GroupMe returned invalid file metadata: %d entries", len(meta))
+		return nil, fmt.Errorf("GroupMe returned invalid file metadata: %d entries (shape=%s)", len(meta), formatJSONShape(raw.Bytes(), 4))
 	case meta[0].Meta != 0 && (meta[0].Meta < 200 || meta[0].Meta >= 300):
 		return nil, &HTTPError{Request: "GroupMe file metadata", StatusCode: meta[0].Meta}
 	case meta[0].FileData.FileName == "":
-		zerolog.Ctx(ctx).Warn().Strs("response_shape", shape.JSON(raw, 4)).Msg("Unexpected GroupMe file metadata response")
-		return nil, fmt.Errorf("GroupMe returned invalid file metadata: empty file name (size %d, mime type set %t)", meta[0].FileData.FileSize, meta[0].FileData.Mime != "")
+		return nil, fmt.Errorf("GroupMe returned invalid file metadata: empty file name (size %d, mime type set %t, shape=%s)", meta[0].FileData.FileSize, meta[0].FileData.Mime != "", formatJSONShape(raw.Bytes(), 4))
 	case meta[0].FileData.FileSize < 0 || meta[0].FileData.FileSize > MaxMediaSize:
-		zerolog.Ctx(ctx).Warn().Int("file_size", meta[0].FileData.FileSize).Strs("response_shape", shape.JSON(raw, 4)).Msg("Unexpected GroupMe file metadata response")
-		return nil, fmt.Errorf("GroupMe returned invalid file metadata: size %d outside 0-%d", meta[0].FileData.FileSize, MaxMediaSize)
+		return nil, fmt.Errorf("GroupMe returned invalid file metadata: size %d outside 0-%d (shape=%s)", meta[0].FileData.FileSize, MaxMediaSize, formatJSONShape(raw.Bytes(), 4))
 	}
 	return &meta[0].FileData, nil
 }
@@ -223,24 +213,18 @@ func UploadMedia(ctx context.Context, token string, req UploadRequest, data []by
 	}
 	defer sessionResp.Body.Close()
 
-	raw, err := io.ReadAll(io.LimitReader(sessionResp.Body, 1024*1024))
-	if err != nil {
-		return nil, fmt.Errorf("failed to decode upload session response: %w", err)
-	}
+	var raw bytes.Buffer
 	var session UploadedMedia
-	if err := json.Unmarshal(raw, &session); err != nil {
-		zerolog.Ctx(ctx).Warn().Err(err).Strs("response_shape", shape.JSON(raw, 3)).Msg("Failed to decode GroupMe media upload session response")
-		return nil, fmt.Errorf("failed to decode upload session response: %w", err)
+	if err := json.NewDecoder(io.TeeReader(io.LimitReader(sessionResp.Body, 1024*1024), &raw)).Decode(&session); err != nil {
+		return nil, fmt.Errorf("failed to decode upload session response (shape=%s): %w", formatJSONShape(raw.Bytes(), 3), err)
 	}
 	if session.UploadURL == "" || session.RenderURL == "" {
-		zerolog.Ctx(ctx).Warn().Strs("response_shape", shape.JSON(raw, 3)).Msg("Unexpected GroupMe media upload session response")
-		return nil, fmt.Errorf("GroupMe did not return an upload URL for the media session")
+		return nil, fmt.Errorf("GroupMe did not return an upload URL for the media session (shape=%s)", formatJSONShape(raw.Bytes(), 3))
 	}
 
 	putReq, err := http.NewRequestWithContext(ctx, http.MethodPut, session.UploadURL, bytes.NewReader(data))
 	if err != nil {
-		zerolog.Ctx(ctx).Warn().Str("url_shape", shape.URL(session.UploadURL)).Msg("Invalid GroupMe media upload URL")
-		return nil, fmt.Errorf("invalid GroupMe media upload URL")
+		return nil, fmt.Errorf("invalid GroupMe media upload URL (%s)", shape.URL(session.UploadURL))
 	}
 	putReq.Header.Set("Content-Type", mimeType)
 	// Required by Azure Blob Storage for a PUT that creates a new blob
@@ -250,10 +234,6 @@ func UploadMedia(ctx context.Context, token string, req UploadRequest, data []by
 
 	putResp, err := mediaRequest(putReq)
 	if err != nil {
-		var urlErr *MediaURLError
-		if errors.As(err, &urlErr) {
-			zerolog.Ctx(ctx).Warn().Err(err).Str("url_shape", shape.URL(session.UploadURL)).Msg("Rejected GroupMe media upload URL")
-		}
 		return nil, fmt.Errorf("failed to upload media bytes: %w", err)
 	}
 	defer putResp.Body.Close()
@@ -323,18 +303,13 @@ func UploadFile(ctx context.Context, groupID groupme.ID, token, filename string,
 	}
 	defer createResp.Body.Close()
 
-	createRaw, err := io.ReadAll(io.LimitReader(createResp.Body, 1024*1024))
-	if err != nil {
-		return "", fmt.Errorf("failed to decode file upload response: %w", err)
-	}
+	var createRaw bytes.Buffer
 	var created createFileResponse
-	if err := json.Unmarshal(createRaw, &created); err != nil {
-		zerolog.Ctx(ctx).Warn().Err(err).Strs("response_shape", shape.JSON(createRaw, 3)).Msg("Failed to decode GroupMe file upload response")
-		return "", fmt.Errorf("failed to decode file upload response: %w", err)
+	if err := json.NewDecoder(io.TeeReader(io.LimitReader(createResp.Body, 1024*1024), &createRaw)).Decode(&created); err != nil {
+		return "", fmt.Errorf("failed to decode file upload response (shape=%s): %w", formatJSONShape(createRaw.Bytes(), 3), err)
 	}
 	if created.StatusURL == "" {
-		zerolog.Ctx(ctx).Warn().Strs("response_shape", shape.JSON(createRaw, 3)).Msg("Unexpected GroupMe file upload response")
-		return "", fmt.Errorf("GroupMe did not return a status URL for the file upload")
+		return "", fmt.Errorf("GroupMe did not return a status URL for the file upload (shape=%s)", formatJSONShape(createRaw.Bytes(), 3))
 	}
 
 	// The upload is processed asynchronously; poll until it reports
@@ -350,12 +325,10 @@ func UploadFile(ctx context.Context, groupID groupme.ID, token, filename string,
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		statusReq, err := http.NewRequestWithContext(ctx, http.MethodGet, created.StatusURL, nil)
 		if err != nil {
-			zerolog.Ctx(ctx).Warn().Str("url_shape", shape.URL(created.StatusURL)).Msg("Invalid GroupMe file status URL")
-			return "", fmt.Errorf("invalid GroupMe file status URL")
+			return "", fmt.Errorf("invalid GroupMe file status URL (%s)", shape.URL(created.StatusURL))
 		}
 		if statusReq.URL.Host != "file.groupme.com" {
-			zerolog.Ctx(ctx).Warn().Str("url_shape", shape.URL(created.StatusURL)).Msg("Unexpected GroupMe file status host")
-			return "", fmt.Errorf("invalid GroupMe file status host")
+			return "", fmt.Errorf("invalid GroupMe file status host (%s)", shape.URL(created.StatusURL))
 		}
 		statusReq.Header.Set("X-Access-Token", token)
 
@@ -363,29 +336,24 @@ func UploadFile(ctx context.Context, groupID groupme.ID, token, filename string,
 		if err != nil {
 			return "", fmt.Errorf("failed to check file upload status: %w", err)
 		}
-		statusRaw, readErr := io.ReadAll(io.LimitReader(statusResp.Body, 1024*1024))
-		statusResp.Body.Close()
-		if readErr != nil {
-			return "", fmt.Errorf("failed to decode file upload status: %w", readErr)
-		}
+		var statusRaw bytes.Buffer
 		var status fileUploadStatus
-		if decodeErr := json.Unmarshal(statusRaw, &status); decodeErr != nil {
-			zerolog.Ctx(ctx).Warn().Err(decodeErr).Strs("response_shape", shape.JSON(statusRaw, 3)).Msg("Failed to decode GroupMe file upload status")
-			return "", fmt.Errorf("failed to decode file upload status: %w", decodeErr)
+		decodeErr := json.NewDecoder(io.TeeReader(io.LimitReader(statusResp.Body, 1024*1024), &statusRaw)).Decode(&status)
+		statusResp.Body.Close()
+		if decodeErr != nil {
+			return "", fmt.Errorf("failed to decode file upload status (shape=%s): %w", formatJSONShape(statusRaw.Bytes(), 3), decodeErr)
 		}
 		lastStatus = status.Status
-		lastStatusRaw = statusRaw
+		lastStatusRaw = statusRaw.Bytes()
 
 		if status.Status == "completed" {
 			if status.FileID == "" {
-				zerolog.Ctx(ctx).Warn().Strs("response_shape", shape.JSON(statusRaw, 3)).Msg("GroupMe completed file upload without a file ID")
-				return "", fmt.Errorf("GroupMe completed file upload without a file ID")
+				return "", fmt.Errorf("GroupMe completed file upload without a file ID (shape=%s)", formatJSONShape(statusRaw.Bytes(), 3))
 			}
 			return status.FileID, nil
 		}
 		if status.Status == "failed" || status.Status == "error" {
-			zerolog.Ctx(ctx).Warn().Str("status", status.Status).Strs("response_shape", shape.JSON(statusRaw, 3)).Msg("GroupMe failed to process uploaded file")
-			return "", fmt.Errorf("GroupMe could not process the uploaded file")
+			return "", fmt.Errorf("GroupMe could not process the uploaded file (status=%s, shape=%s)", status.Status, formatJSONShape(statusRaw.Bytes(), 3))
 		}
 
 		select {
@@ -395,6 +363,5 @@ func UploadFile(ctx context.Context, groupID groupme.ID, token, filename string,
 		}
 	}
 
-	zerolog.Ctx(ctx).Warn().Str("status", lastStatus).Strs("response_shape", shape.JSON(lastStatusRaw, 3)).Msg("Timed out waiting for GroupMe file upload status")
-	return "", fmt.Errorf("timed out waiting for GroupMe to finish processing the uploaded file")
+	return "", fmt.Errorf("timed out waiting for GroupMe to finish processing the uploaded file (status=%s, shape=%s)", lastStatus, formatJSONShape(lastStatusRaw, 3))
 }

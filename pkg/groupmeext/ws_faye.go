@@ -295,14 +295,17 @@ func (c *WSFayeClient) SetSubscribeTimestamp(send bool) {
 	c.omitSubscribeTimestamp.Store(!send)
 }
 
-func logReply(e *zerolog.Event, resp *bayeuxMessage) *zerolog.Event {
-	e = e.Strs("ext_keys", shape.Keys(resp.MsgExt)).Str("error", resp.MsgError)
-	if resp.MsgAdvice != nil {
-		e = e.Str("advice_reconnect", resp.MsgAdvice.Reconnect).
-			Float64("advice_interval", resp.MsgAdvice.Interval).
-			Float64("advice_timeout", resp.MsgAdvice.Timeout)
+func logAdvice(e *zerolog.Event, advice *bayeuxAdvice) *zerolog.Event {
+	if advice == nil {
+		return e
 	}
-	return e
+	return e.Str("advice_reconnect", advice.Reconnect).
+		Float64("advice_interval", advice.Interval).
+		Float64("advice_timeout", advice.Timeout)
+}
+
+func logReply(e *zerolog.Event, resp *bayeuxMessage) *zerolog.Event {
+	return logAdvice(e.Strs("ext_keys", shape.Keys(resp.MsgExt)).Str("error", resp.MsgError), resp.MsgAdvice)
 }
 
 func logRejectedReply(e *zerolog.Event, err error) *zerolog.Event {
@@ -316,12 +319,7 @@ func logRejectedReply(e *zerolog.Event, err error) *zerolog.Event {
 	if len(resp.MsgData) > 0 {
 		e = e.Strs("data_keys", shape.Keys(resp.MsgData))
 	}
-	if resp.MsgAdvice != nil {
-		e = e.Str("advice_reconnect", resp.MsgAdvice.Reconnect).
-			Float64("advice_interval", resp.MsgAdvice.Interval).
-			Float64("advice_timeout", resp.MsgAdvice.Timeout)
-	}
-	return e
+	return logAdvice(e, resp.MsgAdvice)
 }
 
 func (c *WSFayeClient) deliver(ctx context.Context, sub *pushSubscription, m *bayeuxMessage) {
@@ -561,7 +559,9 @@ func (c *WSFayeClient) connectLoop(ctx context.Context, conn *websocket.Conn) er
 					return fmt.Errorf("server advised re-handshake")
 				case "", "retry":
 				default:
-					c.log.Warn().Str("advice_reconnect", resp.MsgAdvice.Reconnect).Strs("ext_keys", shape.Keys(resp.MsgExt)).Msg("Unknown GroupMe push reconnect advice")
+					if resp.Successful {
+						c.log.Warn().Str("advice_reconnect", resp.MsgAdvice.Reconnect).Strs("ext_keys", shape.Keys(resp.MsgExt)).Msg("Unknown GroupMe push reconnect advice")
+					}
 				}
 			}
 			if !resp.Successful {

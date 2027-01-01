@@ -25,7 +25,6 @@ import (
 
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/ptr"
-	"go.mau.fi/util/shape"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
@@ -51,7 +50,7 @@ func (gc *GMClient) avatarFor(ctx context.Context, url string) *bridgev2.Avatar 
 		var err error
 		avatar.MXC, err = gc.Main.directMediaURI(ctx, "1i", url)
 		if err != nil {
-			zerolog.Ctx(ctx).Warn().Err(err).Str("url_shape", shape.URL(url)).Msg("Failed to generate GroupMe avatar media URI")
+			zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to generate GroupMe avatar media URI")
 		} else {
 			avatar.Hash = sha256.Sum256([]byte(url))
 		}

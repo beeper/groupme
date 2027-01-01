@@ -1,6 +1,7 @@
 package groupmeext
 
 import (
+	"cmp"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -13,10 +14,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rs/zerolog"
 	"go.mau.fi/util/shape"
 	"golang.org/x/net/publicsuffix"
 )
+
+func formatJSONShape(raw []byte, maxDepth int) string {
+	return cmp.Or(strings.Join(shape.JSON(raw, maxDepth), ","), "empty")
+}
 
 // GroupMe documents a 50 MB limit for document sharing.
 const MaxMediaSize = 50_000_000
@@ -34,7 +38,6 @@ func newMediaHTTPClient(validate func(*url.URL) error) *http.Client {
 				return fmt.Errorf("too many media redirects")
 			}
 			if err := validate(req.URL); err != nil {
-				zerolog.Ctx(req.Context()).Warn().Err(err).Str("url_shape", shape.URL(req.URL.String())).Msg("Rejected GroupMe media redirect URL")
 				return err
 			}
 			if req.URL.Host != via[0].URL.Host {

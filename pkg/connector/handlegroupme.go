@@ -109,30 +109,19 @@ func isSystemMessage(msg *groupme.Message) bool {
 	return msg.UserID == "system" || msg.System
 }
 
-func parseGroupCallStarter(raw json.RawMessage) (groupme.ID, error) {
+func groupCallStarter(msg *groupme.Message) groupme.ID {
+	if msg.Event == nil || msg.Event.Type != "group.call.started" {
+		return ""
+	}
 	var data struct {
 		User struct {
 			ID groupme.ID `json:"id"`
 		} `json:"user"`
 	}
-	if err := json.Unmarshal(raw, &data); err != nil {
-		return "", err
-	}
-	if data.User.ID == "system" {
-		return "", nil
-	}
-	return data.User.ID, nil
-}
-
-func groupCallStarter(msg *groupme.Message) groupme.ID {
-	if msg.Event == nil || msg.Event.Type != "group.call.started" {
+	if json.Unmarshal(msg.Event.Data, &data) != nil || data.User.ID == "system" {
 		return ""
 	}
-	id, err := parseGroupCallStarter(msg.Event.Data)
-	if err != nil {
-		return ""
-	}
-	return id
+	return data.User.ID
 }
 
 func (gc *GMClient) messageSender(msg *groupme.Message) bridgev2.EventSender {
@@ -218,8 +207,13 @@ func (gc *GMClient) convertGroupMeMessageParts(ctx context.Context, portal *brid
 	}
 
 	if msg.Event != nil && msg.Event.Type == "group.call.started" {
-		if _, err := parseGroupCallStarter(msg.Event.Data); err != nil {
-			log.Warn().Err(err).Str("event_type", msg.Event.Type).Strs("event_data_shape", shape.JSON(msg.Event.Data, 3)).Msg("Failed to parse GroupMe call event data")
+		var data struct {
+			User struct {
+				ID groupme.ID `json:"id"`
+			} `json:"user"`
+		}
+		if err := json.Unmarshal(msg.Event.Data, &data); err != nil || data.User.ID == "" {
+			log.Warn().Bool("decode_error", err != nil).Str("event_type", msg.Event.Type).Strs("event_data_shape", shape.JSON(msg.Event.Data, 3)).Msg("Failed to parse GroupMe call event data")
 		}
 	}
 
@@ -277,11 +271,7 @@ func (gc *GMClient) convertGroupMeMessageParts(ctx context.Context, portal *brid
 				var err error
 				content, err = gc.directMediaContent(ctx, conversation, att)
 				if err != nil {
-					evt := log.Warn().Err(err).Str("attachment_type", string(att.Type)).Str("native_attachment_type", string(nativeType))
-					if att.URL != "" {
-						evt = evt.Str("url_shape", shape.URL(att.URL))
-					}
-					evt.Msg("Failed to convert GroupMe direct media attachment")
+					log.Warn().Err(err).Str("attachment_type", string(att.Type)).Str("native_attachment_type", string(nativeType)).Msg("Failed to convert GroupMe direct media attachment")
 					if att.Type == groupme.File {
 						fileFailed = true
 					}
@@ -303,11 +293,7 @@ func (gc *GMClient) convertGroupMeMessageParts(ctx context.Context, portal *brid
 				data, filename, mime, err = groupmeext.DownloadFile(ctx, conversation, att.FileID, gc.Meta.Token)
 			}
 			if err != nil {
-				evt := log.Warn().Err(err).Str("attachment_type", string(att.Type)).Str("native_attachment_type", string(nativeType))
-				if att.URL != "" {
-					evt = evt.Str("url_shape", shape.URL(att.URL))
-				}
-				evt.Msg("Failed to download GroupMe attachment")
+				log.Warn().Err(err).Msg("Failed to download GroupMe attachment")
 				if att.Type == groupme.File {
 					fileFailed = true
 				}
@@ -361,24 +347,20 @@ func (gc *GMClient) convertGroupMeMessageParts(ctx context.Context, portal *brid
 				GeoURI:  fmt.Sprintf("geo:%.5f,%.5f", lat, lng),
 			}
 
-		case groupme.Poll, groupme.Reply, groupme.Mentions, groupme.Emoji, "postprocessing":
+		case groupme.Poll:
+			// Handled through Event.Data above.
+			continue
+		case groupme.Reply, groupme.Mentions, groupme.Emoji, "postprocessing", "event", "copilot", "partial_image":
 			continue
 
 		default:
-			if evt := log.Debug(); evt.Enabled() {
-				evt = evt.Str("attachment_type", string(att.Type))
-				if att.URL != "" {
-					evt = evt.Str("url_shape", shape.URL(att.URL))
-				}
-				if raw, err := json.Marshal(att); err == nil {
-					evt = evt.Strs("attachment_shape", shape.JSON(raw, 3))
-				}
-				evt.Msg("Ignoring unsupported GroupMe attachment type")
-			}
+			log.Debug().Str("attachment_type", string(att.Type)).Msg("Ignoring unsupported GroupMe attachment type")
 			continue
 		}
 		if att.Type == groupme.Audio {
-			addVoiceNoteInfo(content, att)
+			if !addVoiceNoteInfo(content, att) {
+				log.Debug().Strs("peaks_shape", shape.JSON(att.Peaks, 2)).Msg("Failed to parse GroupMe voice note waveform")
+			}
 		}
 		partType := event.EventMessage
 		if allowStickers && isSticker && att.Type == groupme.Image {
@@ -430,7 +412,7 @@ func (gc *GMClient) convertGroupMePollEvent(ctx context.Context, msg *groupme.Me
 
 	var data groupme.PollEventData
 	if err := json.Unmarshal(msg.Event.Data, &data); err != nil {
-		log.Warn().Err(err).Str("event_type", msg.Event.Type).Strs("event_data_shape", shape.JSON(msg.Event.Data, 4)).Msg("Failed to parse GroupMe poll event data")
+		log.Warn().Err(err).Str("event_type", msg.Event.Type).Msg("Failed to parse GroupMe poll event data")
 		return nil
 	}
 
@@ -524,6 +506,7 @@ func (gc *GMClient) HandleLike(msg groupme.Message) {
 	if msg.ID == "" || gc.portalKeyForMessage(&msg).ID == "" {
 		return
 	}
+	gc.logUnknownReactions(&gc.UserLogin.Log, &msg)
 	gc.logUnbridgedReactionTarget(&msg, "snapshot")
 	gc.Main.br.QueueRemoteEvent(gc.UserLogin, &simplevent.ReactionSync{
 		EventMeta:     simplevent.EventMeta{Type: bridgev2.RemoteEventReactionSync, PortalKey: gc.portalKeyForMessage(&msg), Timestamp: time.Now()},
@@ -592,6 +575,14 @@ func (gc *GMClient) logUnbridgedReactionTarget(msg *groupme.Message, reactionTyp
 		log = log.Dur("message_age", time.Since(msg.CreatedAt.ToTime()))
 	}
 	log.Msg("GroupMe reaction targets a message that was never bridged")
+}
+
+func (gc *GMClient) logUnknownReactions(log *zerolog.Logger, msg *groupme.Message) {
+	for _, r := range msg.Reactions {
+		if r.Code == "" && r.Type != "emoji" {
+			log.Debug().Str("reaction_type", r.Type).Msg("Ignoring GroupMe reaction without emoji code")
+		}
+	}
 }
 
 func (gc *GMClient) messageReactions(msg *groupme.Message) *bridgev2.ReactionSyncData {

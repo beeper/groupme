@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/rs/zerolog"
 	"go.mau.fi/util/shape"
 )
 
@@ -47,16 +46,21 @@ type PasswordLoginResult struct {
 	Verification *struct {
 		Code string `json:"code"`
 	} `json:"verification"`
+	ResponseShape []string `json:"-"`
 }
 
 type AuthError struct {
-	Request    string
-	StatusCode int
-	MetaCode   int
-	Errors     []string
+	Request       string
+	StatusCode    int
+	MetaCode      int
+	Errors        []string
+	ResponseShape []string
 }
 
 func (e *AuthError) Error() string {
+	if len(e.ResponseShape) > 0 {
+		return fmt.Sprintf("%s: HTTP %d (code %d, %v, shape=%s)", e.Request, e.StatusCode, e.MetaCode, e.Errors, strings.Join(e.ResponseShape, ","))
+	}
 	return fmt.Sprintf("%s: HTTP %d (code %d, %v)", e.Request, e.StatusCode, e.MetaCode, e.Errors)
 }
 
@@ -72,7 +76,7 @@ type authEnvelope struct {
 	} `json:"meta"`
 }
 
-func authRequest(ctx context.Context, client *http.Client, name, endpoint string, header http.Header, body, result any) (json.RawMessage, error) {
+func authRequest(ctx context.Context, client *http.Client, name, endpoint string, header http.Header, body, result any) ([]byte, error) {
 	data, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
@@ -95,29 +99,24 @@ func authRequest(ctx context.Context, client *http.Client, name, endpoint string
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	defer resp.Body.Close()
-	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
+	var raw bytes.Buffer
 	var env authEnvelope
-	decodeErr := readErr
-	if decodeErr == nil {
-		decodeErr = json.Unmarshal(raw, &env)
-	}
+	decodeErr := json.NewDecoder(io.TeeReader(io.LimitReader(resp.Body, 1024*1024), &raw)).Decode(&env)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		if len(raw) > 0 && (decodeErr != nil || (env.Meta.Code == 0 && len(env.Meta.Errors) == 0)) {
-			zerolog.Ctx(ctx).Debug().Str("request", name).Int("status_code", resp.StatusCode).Strs("response_shape", shape.JSON(raw, 3)).Msg("Unrecognized GroupMe auth error response")
+		authErr := &AuthError{Request: name, StatusCode: resp.StatusCode, MetaCode: env.Meta.Code, Errors: env.Meta.Errors}
+		if raw.Len() > 0 && (decodeErr != nil || (env.Meta.Code == 0 && len(env.Meta.Errors) == 0)) {
+			authErr.ResponseShape = shape.JSON(raw.Bytes(), 3)
 		}
-		return nil, &AuthError{Request: name, StatusCode: resp.StatusCode, MetaCode: env.Meta.Code, Errors: env.Meta.Errors}
+		return nil, authErr
 	} else if decodeErr != nil {
-		zerolog.Ctx(ctx).Warn().Err(decodeErr).Str("request", name).Strs("response_shape", shape.JSON(raw, 3)).Msg("Failed to decode GroupMe auth response")
-		return nil, fmt.Errorf("%s: invalid response: %w", name, decodeErr)
+		return nil, fmt.Errorf("%s: invalid response (shape=%s): %w", name, formatJSONShape(raw.Bytes(), 3), decodeErr)
 	} else if result != nil && len(env.Response) > 0 {
 		if err = json.Unmarshal(env.Response, result); err != nil {
-			zerolog.Ctx(ctx).Warn().Err(err).Str("request", name).Strs("response_shape", shape.JSON(env.Response, 3)).Msg("Failed to decode GroupMe auth response payload")
-			return nil, fmt.Errorf("%s: invalid response: %w", name, err)
+			return nil, fmt.Errorf("%s: invalid response (shape=%s): %w", name, formatJSONShape(env.Response, 3), err)
 		}
-	} else if result != nil {
-		zerolog.Ctx(ctx).Warn().Str("request", name).Strs("response_shape", shape.JSON(raw, 3)).Msg("GroupMe auth response missing payload")
+		return env.Response, nil
 	}
-	return env.Response, nil
+	return raw.Bytes(), nil
 }
 
 // PasswordLogin requests an access token for the Android app ID. A result
@@ -147,7 +146,7 @@ func PasswordLogin(ctx context.Context, client *http.Client, username, password,
 		return nil, err
 	}
 	if result.AccessToken == "" && (verificationCode != "" || result.Verification == nil || result.Verification.Code == "") {
-		zerolog.Ctx(ctx).Warn().Strs("response_shape", shape.JSON(rawResp, 3)).Msg("Unexpected GroupMe password sign-in response")
+		result.ResponseShape = shape.JSON(rawResp, 3)
 	}
 	return &result, nil
 }

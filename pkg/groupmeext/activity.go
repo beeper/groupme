@@ -11,9 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rs/zerolog"
-	"go.mau.fi/util/shape"
-
 	"github.com/beeper/groupme-lib"
 )
 
@@ -57,18 +54,18 @@ func NewActivityHTTPClient(transport http.RoundTripper) *http.Client {
 	return &http.Client{Transport: transport, Timeout: 30 * time.Second}
 }
 
-func activityRequest(ctx context.Context, hc *http.Client, token, method, path string, body, result any) error {
+func activityRequest(ctx context.Context, hc *http.Client, token, method, path string, body, result any) ([]byte, error) {
 	var data []byte
 	var err error
 	if body != nil {
 		data, err = json.Marshal(body)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 	req, err := http.NewRequestWithContext(ctx, method, "https://api.groupme.com"+path, bytes.NewReader(data))
 	if err != nil {
-		return fmt.Errorf("invalid GroupMe activity request")
+		return nil, fmt.Errorf("invalid GroupMe activity request")
 	}
 	req.Header.Set("X-Access-Token", token)
 	if body != nil {
@@ -76,27 +73,20 @@ func activityRequest(ctx context.Context, hc *http.Client, token, method, path s
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return mediaError(err)
+		return nil, mediaError(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return &HTTPError{Request: "GroupMe activity request", StatusCode: resp.StatusCode}
+		return nil, &HTTPError{Request: "GroupMe activity request", StatusCode: resp.StatusCode}
 	}
 	if result != nil {
-		raw, err := io.ReadAll(io.LimitReader(resp.Body, 8*1024*1024))
-		if err != nil {
-			return fmt.Errorf("invalid GroupMe activity response: %w", err)
+		var raw bytes.Buffer
+		if err = json.NewDecoder(io.TeeReader(io.LimitReader(resp.Body, 8*1024*1024), &raw)).Decode(result); err != nil {
+			return nil, fmt.Errorf("invalid GroupMe activity response (shape=%s): %w", formatJSONShape(raw.Bytes(), 4), err)
 		}
-		if err = json.Unmarshal(raw, result); err != nil {
-			zerolog.Ctx(ctx).Warn().Err(err).
-				Str("method", method).
-				Str("url_shape", shape.URL("https://api.groupme.com"+path)).
-				Strs("response_shape", shape.JSON(raw, 4)).
-				Msg("Failed to decode GroupMe activity response")
-			return fmt.Errorf("invalid GroupMe activity response: %w", err)
-		}
+		return raw.Bytes(), nil
 	}
-	return nil
+	return nil, nil
 }
 
 // EditMessage follows the web client's group and DM PUT contracts (2026-10-13).
@@ -114,12 +104,12 @@ func EditMessage(ctx context.Context, hc *http.Client, token string, isDM bool, 
 			Message EditedMessage `json:"message"`
 		} `json:"response"`
 	}
-	err := activityRequest(ctx, hc, token, http.MethodPut, "/v4/"+kind+"/"+url.PathEscape(string(chatID))+"/messages/"+url.PathEscape(string(messageID)), content, &resp)
+	raw, err := activityRequest(ctx, hc, token, http.MethodPut, "/v4/"+kind+"/"+url.PathEscape(string(chatID))+"/messages/"+url.PathEscape(string(messageID)), content, &resp)
 	if err != nil {
 		return nil, err
 	}
 	if resp.Response.Message.ID != messageID {
-		return nil, fmt.Errorf("GroupMe edit response has the wrong message ID")
+		return nil, fmt.Errorf("GroupMe edit response has the wrong message ID (shape=%s)", formatJSONShape(raw, 4))
 	}
 	return &resp.Response.Message, nil
 }
@@ -130,7 +120,7 @@ func GetReadCheckpoints(ctx context.Context, hc *http.Client, token string) ([]R
 			Receipts []ReadCheckpoint `json:"receipts"`
 		} `json:"response"`
 	}
-	err := activityRequest(ctx, hc, token, http.MethodGet, "/v4/read_receipts", nil, &resp)
+	_, err := activityRequest(ctx, hc, token, http.MethodGet, "/v4/read_receipts", nil, &resp)
 	return resp.Response.Receipts, err
 }
 
@@ -138,21 +128,25 @@ func GetReadCheckpoints(ctx context.Context, hc *http.Client, token string) ([]R
 // whereas the peer-visible v3 DM receipt below requires a literal '+'.
 func MarkRead(ctx context.Context, hc *http.Client, token string, conversationID, messageID groupme.ID) error {
 	path := strings.ReplaceAll(url.PathEscape(string(conversationID)), "+", "%2B")
-	return activityRequest(ctx, hc, token, http.MethodPost, "/v4/read_receipts/"+path, struct {
+	_, err := activityRequest(ctx, hc, token, http.MethodPost, "/v4/read_receipts/"+path, struct {
 		ID groupme.ID `json:"last_read_message_id"`
 	}{messageID}, nil)
+	return err
 }
 
 func SendDMReadReceipt(ctx context.Context, hc *http.Client, token string, conversationID groupme.ID) error {
-	return activityRequest(ctx, hc, token, http.MethodPost, "/v3/conversations/"+url.PathEscape(string(conversationID))+"/read_receipt", nil, nil)
+	_, err := activityRequest(ctx, hc, token, http.MethodPost, "/v3/conversations/"+url.PathEscape(string(conversationID))+"/read_receipt", nil, nil)
+	return err
 }
 
 // DeleteDM removes this account's conversation using Web's Delete chat action.
 // It is separate from clearing history, blocking the peer, or leaving a group.
 func DeleteDM(ctx context.Context, hc *http.Client, token string, conversationID groupme.ID) error {
-	return activityRequest(ctx, hc, token, http.MethodDelete, "/v3/chats/"+url.PathEscape(string(conversationID)), nil, nil)
+	_, err := activityRequest(ctx, hc, token, http.MethodDelete, "/v3/chats/"+url.PathEscape(string(conversationID)), nil, nil)
+	return err
 }
 
 func DeleteMessage(ctx context.Context, hc *http.Client, token string, conversationID, messageID groupme.ID) error {
-	return activityRequest(ctx, hc, token, http.MethodDelete, "/v3/conversations/"+url.PathEscape(string(conversationID))+"/messages/"+url.PathEscape(string(messageID)), nil, nil)
+	_, err := activityRequest(ctx, hc, token, http.MethodDelete, "/v3/conversations/"+url.PathEscape(string(conversationID))+"/messages/"+url.PathEscape(string(messageID)), nil, nil)
+	return err
 }
