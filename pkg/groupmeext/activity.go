@@ -11,6 +11,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rs/zerolog"
+	"go.mau.fi/util/shape"
+
 	"github.com/beeper/groupme-lib"
 )
 
@@ -80,7 +83,16 @@ func activityRequest(ctx context.Context, hc *http.Client, token, method, path s
 		return &HTTPError{Request: "GroupMe activity request", StatusCode: resp.StatusCode}
 	}
 	if result != nil {
-		if err = json.NewDecoder(io.LimitReader(resp.Body, 8*1024*1024)).Decode(result); err != nil {
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 8*1024*1024))
+		if err != nil {
+			return fmt.Errorf("invalid GroupMe activity response: %w", err)
+		}
+		if err = json.Unmarshal(raw, result); err != nil {
+			zerolog.Ctx(ctx).Warn().Err(err).
+				Str("method", method).
+				Str("url_shape", shape.URL("https://api.groupme.com"+path)).
+				Strs("response_shape", shape.JSON(raw, 4)).
+				Msg("Failed to decode GroupMe activity response")
 			return fmt.Errorf("invalid GroupMe activity response: %w", err)
 		}
 	}

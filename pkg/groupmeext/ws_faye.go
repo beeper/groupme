@@ -24,7 +24,6 @@ import (
 	"fmt"
 	"maps"
 	"math/rand/v2"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,6 +33,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 	"github.com/rs/zerolog"
+	"go.mau.fi/util/shape"
 
 	"github.com/beeper/groupme-lib"
 )
@@ -253,7 +253,14 @@ func (c *WSFayeClient) handleIncoming(ctx context.Context, m *bayeuxMessage) {
 	c.mu.Unlock()
 	if !ok {
 		if m.Chan != "" && m.Chan != metaConnect {
-			c.log.Debug().Str("channel", m.Chan).Msg("No subscriber for GroupMe push channel")
+			evt := c.log.Debug().Str("channel", m.Chan)
+			if len(m.MsgData) > 0 {
+				evt = evt.Strs("data_keys", shape.Keys(m.MsgData))
+			}
+			if len(m.MsgExt) > 0 {
+				evt = evt.Strs("ext_keys", shape.Keys(m.MsgExt))
+			}
+			evt.Msg("No subscriber for GroupMe push channel")
 		}
 		return
 	}
@@ -288,12 +295,27 @@ func (c *WSFayeClient) SetSubscribeTimestamp(send bool) {
 	c.omitSubscribeTimestamp.Store(!send)
 }
 
-func extKeys(ext map[string]interface{}) []string {
-	return slices.Sorted(maps.Keys(ext))
+func logReply(e *zerolog.Event, resp *bayeuxMessage) *zerolog.Event {
+	e = e.Strs("ext_keys", shape.Keys(resp.MsgExt)).Str("error", resp.MsgError)
+	if resp.MsgAdvice != nil {
+		e = e.Str("advice_reconnect", resp.MsgAdvice.Reconnect).
+			Float64("advice_interval", resp.MsgAdvice.Interval).
+			Float64("advice_timeout", resp.MsgAdvice.Timeout)
+	}
+	return e
 }
 
-func logReply(e *zerolog.Event, resp *bayeuxMessage) *zerolog.Event {
-	e = e.Strs("ext_keys", extKeys(resp.MsgExt)).Str("error", resp.MsgError)
+func logRejectedReply(e *zerolog.Event, err error) *zerolog.Event {
+	var resp *bayeuxMessage
+	if !errors.As(err, &resp) {
+		return e
+	}
+	if len(resp.MsgExt) > 0 {
+		e = e.Strs("ext_keys", shape.Keys(resp.MsgExt))
+	}
+	if len(resp.MsgData) > 0 {
+		e = e.Strs("data_keys", shape.Keys(resp.MsgData))
+	}
 	if resp.MsgAdvice != nil {
 		e = e.Str("advice_reconnect", resp.MsgAdvice.Reconnect).
 			Float64("advice_interval", resp.MsgAdvice.Interval).
@@ -336,7 +358,7 @@ func (c *WSFayeClient) readLoop(ctx context.Context, conn *websocket.Conn) error
 		}
 		msgs, err := decodeBayeuxFrame(raw)
 		if err != nil {
-			c.log.Warn().Err(err).Msg("Failed to decode Bayeux frame from GroupMe push websocket")
+			c.log.Warn().Err(err).Strs("frame_shape", shape.JSON(raw, 4)).Msg("Failed to decode Bayeux frame from GroupMe push websocket")
 			continue
 		}
 		for _, m := range msgs {
@@ -441,7 +463,7 @@ func (c *WSFayeClient) subscribe(ctx context.Context, conn *websocket.Conn, clie
 		}
 		if !sendTimestamp && IsRejected(err) {
 			c.SetSubscribeTimestamp(true)
-			c.log.Warn().Err(err).Str("channel", channel).Msg("GroupMe rejected push subscribe without timestamp, retrying with it")
+			logRejectedReply(c.log.Warn().Err(err).Str("channel", channel), err).Msg("GroupMe rejected push subscribe without timestamp, retrying with it")
 			continue
 		}
 		if c.onSubscribeFailed != nil && c.onSubscribeFailed(ctx, channel, err) {
@@ -455,12 +477,12 @@ func (c *WSFayeClient) subscribe(ctx context.Context, conn *websocket.Conn, clie
 			if !current {
 				return
 			} else if drop {
-				c.log.Warn().Err(err).Str("channel", channel).Msg("Dropping rejected GroupMe push channel")
+				logRejectedReply(c.log.Warn().Err(err).Str("channel", channel), err).Msg("Dropping rejected GroupMe push channel")
 				return
 			}
 		}
 		wait := delay/2 + rand.N(delay/2)
-		c.log.Warn().Err(err).Str("channel", channel).Dur("retry_in", wait).Msg("Failed to subscribe to GroupMe push channel, retrying")
+		logRejectedReply(c.log.Warn().Err(err).Str("channel", channel).Dur("retry_in", wait), err).Msg("Failed to subscribe to GroupMe push channel, retrying")
 		select {
 		case <-time.After(wait):
 		case <-ctx.Done():
@@ -537,10 +559,17 @@ func (c *WSFayeClient) connectLoop(ctx context.Context, conn *websocket.Conn) er
 					return fmt.Errorf("server advised not to reconnect")
 				case "handshake":
 					return fmt.Errorf("server advised re-handshake")
+				case "", "retry":
+				default:
+					c.log.Warn().Str("advice_reconnect", resp.MsgAdvice.Reconnect).Strs("ext_keys", shape.Keys(resp.MsgExt)).Msg("Unknown GroupMe push reconnect advice")
 				}
 			}
 			if !resp.Successful {
-				c.log.Warn().Str("error", resp.MsgError).Msg("GroupMe push connect was not successful")
+				evt := logReply(c.log.Warn(), resp)
+				if len(resp.MsgData) > 0 {
+					evt = evt.Strs("data_keys", shape.Keys(resp.MsgData))
+				}
+				evt.Msg("GroupMe push connect was not successful")
 			}
 		case <-ctx.Done():
 			c.unregisterPending(id)

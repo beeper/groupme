@@ -13,6 +13,9 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/rs/zerolog"
+	"go.mau.fi/util/shape"
 )
 
 // Password sign-in as the GroupMe Android app (com.groupme.android 16.36.2)
@@ -69,14 +72,14 @@ type authEnvelope struct {
 	} `json:"meta"`
 }
 
-func authRequest(ctx context.Context, client *http.Client, name, endpoint string, header http.Header, body, result any) error {
+func authRequest(ctx context.Context, client *http.Client, name, endpoint string, header http.Header, body, result any) (json.RawMessage, error) {
 	data, err := json.Marshal(body)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(data))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for key, values := range header {
 		req.Header[key] = values
@@ -89,21 +92,32 @@ func authRequest(ctx context.Context, client *http.Client, name, endpoint string
 		if errors.As(err, &uerr) {
 			err = uerr.Err
 		}
-		return fmt.Errorf("%s: %w", name, err)
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	defer resp.Body.Close()
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
 	var env authEnvelope
-	decodeErr := json.NewDecoder(io.LimitReader(resp.Body, 1024*1024)).Decode(&env)
+	decodeErr := readErr
+	if decodeErr == nil {
+		decodeErr = json.Unmarshal(raw, &env)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return &AuthError{Request: name, StatusCode: resp.StatusCode, MetaCode: env.Meta.Code, Errors: env.Meta.Errors}
+		if len(raw) > 0 && (decodeErr != nil || (env.Meta.Code == 0 && len(env.Meta.Errors) == 0)) {
+			zerolog.Ctx(ctx).Debug().Str("request", name).Int("status_code", resp.StatusCode).Strs("response_shape", shape.JSON(raw, 3)).Msg("Unrecognized GroupMe auth error response")
+		}
+		return nil, &AuthError{Request: name, StatusCode: resp.StatusCode, MetaCode: env.Meta.Code, Errors: env.Meta.Errors}
 	} else if decodeErr != nil {
-		return fmt.Errorf("%s: invalid response: %w", name, decodeErr)
+		zerolog.Ctx(ctx).Warn().Err(decodeErr).Str("request", name).Strs("response_shape", shape.JSON(raw, 3)).Msg("Failed to decode GroupMe auth response")
+		return nil, fmt.Errorf("%s: invalid response: %w", name, decodeErr)
 	} else if result != nil && len(env.Response) > 0 {
 		if err = json.Unmarshal(env.Response, result); err != nil {
-			return fmt.Errorf("%s: invalid response: %w", name, err)
+			zerolog.Ctx(ctx).Warn().Err(err).Str("request", name).Strs("response_shape", shape.JSON(env.Response, 3)).Msg("Failed to decode GroupMe auth response payload")
+			return nil, fmt.Errorf("%s: invalid response: %w", name, err)
 		}
+	} else if result != nil {
+		zerolog.Ctx(ctx).Warn().Str("request", name).Strs("response_shape", shape.JSON(raw, 3)).Msg("GroupMe auth response missing payload")
 	}
-	return nil
+	return env.Response, nil
 }
 
 // PasswordLogin requests an access token for the Android app ID. A result
@@ -128,8 +142,12 @@ func PasswordLogin(ctx context.Context, client *http.Client, username, password,
 		header.Set("X-Verify-Token", verifyToken)
 	}
 	var result PasswordLoginResult
-	if err := authRequest(ctx, client, "GroupMe sign-in", "https://v2.groupme.com/access_tokens", header, body, &result); err != nil {
+	rawResp, err := authRequest(ctx, client, "GroupMe sign-in", "https://v2.groupme.com/access_tokens", header, body, &result)
+	if err != nil {
 		return nil, err
+	}
+	if result.AccessToken == "" && (verificationCode != "" || result.Verification == nil || result.Verification.Code == "") {
+		zerolog.Ctx(ctx).Warn().Strs("response_shape", shape.JSON(rawResp, 3)).Msg("Unexpected GroupMe password sign-in response")
 	}
 	return &result, nil
 }
@@ -139,7 +157,7 @@ func InitiateVerification(ctx context.Context, client *http.Client, code string)
 		Hint string `json:"hint"`
 	}
 	body := map[string]any{"verification": map[string]string{"method": "sms"}}
-	err := authRequest(ctx, client, "GroupMe verification", "https://api.groupme.com/v3/verifications/"+url.PathEscape(code)+"/initiate", nil, body, &result)
+	_, err := authRequest(ctx, client, "GroupMe verification", "https://api.groupme.com/v3/verifications/"+url.PathEscape(code)+"/initiate", nil, body, &result)
 	return result.Hint, err
 }
 
@@ -147,5 +165,6 @@ func InitiateVerification(ctx context.Context, client *http.Client, code string)
 // with the verification code.
 func ConfirmVerification(ctx context.Context, client *http.Client, code, pin string) error {
 	body := map[string]any{"verification": map[string]string{"pin": pin}}
-	return authRequest(ctx, client, "GroupMe verification", "https://api.groupme.com/v3/verifications/"+url.PathEscape(code)+"/confirm", nil, body, nil)
+	_, err := authRequest(ctx, client, "GroupMe verification", "https://api.groupme.com/v3/verifications/"+url.PathEscape(code)+"/confirm", nil, body, nil)
+	return err
 }

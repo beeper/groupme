@@ -11,6 +11,9 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/rs/zerolog"
+	"go.mau.fi/util/shape"
 )
 
 // NewPushHTTPClient returns a client for one login's v2.groupme.com requests.
@@ -59,15 +62,25 @@ func RegisterFCMPush(ctx context.Context, hc *http.Client, accessToken, pushToke
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		return fmt.Errorf("GroupMe push registration returned HTTP %d", resp.StatusCode)
 	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return fmt.Errorf("invalid GroupMe push registration response")
+	}
 	var result struct {
 		Response struct {
 			Registration *registration `json:"push_registration"`
 		} `json:"response"`
 	}
-	if err = json.NewDecoder(io.LimitReader(resp.Body, 64*1024)).Decode(&result); err != nil {
+	if err = json.Unmarshal(raw, &result); err != nil {
+		zerolog.Ctx(ctx).Warn().Strs("response_shape", shape.JSON(raw, 3)).Msg("Failed to decode GroupMe push registration response")
 		return fmt.Errorf("invalid GroupMe push registration response")
 	}
 	if result.Response.Registration == nil || *result.Response.Registration != want {
+		zerolog.Ctx(ctx).Warn().
+			Bool("has_registration", result.Response.Registration != nil).
+			Bool("service_matches", result.Response.Registration != nil && result.Response.Registration.Service == want.Service).
+			Strs("response_shape", shape.JSON(raw, 3)).
+			Msg("Unexpected GroupMe push registration response")
 		return fmt.Errorf("GroupMe push registration response does not match the requested registration")
 	}
 	return nil

@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rs/zerolog"
+	"go.mau.fi/util/shape"
 	"golang.org/x/net/publicsuffix"
 )
 
@@ -32,6 +34,7 @@ func newMediaHTTPClient(validate func(*url.URL) error) *http.Client {
 				return fmt.Errorf("too many media redirects")
 			}
 			if err := validate(req.URL); err != nil {
+				zerolog.Ctx(req.Context()).Warn().Err(err).Str("url_shape", shape.URL(req.URL.String())).Msg("Rejected GroupMe media redirect URL")
 				return err
 			}
 			if req.URL.Host != via[0].URL.Host {

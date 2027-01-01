@@ -29,6 +29,7 @@ import (
 
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/l10n"
+	"go.mau.fi/util/shape"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
@@ -334,6 +335,7 @@ func (gl *GMLogin) submitBrowserVerification(ctx context.Context, cookies map[st
 		zerolog.Ctx(ctx).Debug().
 			Str("verify_status", verifyStatus).
 			Bool("visible_tried", gl.visibleVerifyTried).
+			Strs("cookie_keys", shape.Keys(cookies)).
 			Msg("GroupMe browser verification did not return a token, switching to web sign-in")
 		gl.clearPasswordState()
 		return gl.webStep(msgStepWebVerifyUnfinishedInstructions.Message()), nil
@@ -491,13 +493,23 @@ func (gl *GMLogin) ssoStep() *bridgev2.LoginStep {
 func (gl *GMLogin) submitSSOCallback(ctx context.Context, callbackURL string) (*bridgev2.LoginStep, error) {
 	fragment, ok := strings.CutPrefix(strings.TrimSpace(callbackURL), ssoCallbackPrefix)
 	if !ok {
+		zerolog.Ctx(ctx).Warn().Str("callback_url_shape", shape.URL(callbackURL)).Msg("Unexpected GroupMe SSO callback URL")
 		return nil, bridgev2.RespError(mautrix.MInvalidParam.WithMessage("GroupMe did not return a session after sign-in; start the login again")).WithLoginErrorKind(mautrix.LoginErrorKindInternal)
 	}
 	params, err := url.ParseQuery(fragment)
 	if err != nil || gl.ssoState == "" || params.Get("state") != gl.ssoState {
+		zerolog.Ctx(ctx).Warn().
+			Bool("parse_error", err != nil).
+			Strs("fragment_keys", shape.Keys(params)).
+			Bool("state_matches", gl.ssoState != "" && params.Get("state") == gl.ssoState).
+			Msg("Invalid GroupMe SSO callback parameters")
 		return nil, bridgev2.RespError(mautrix.MForbidden.WithMessage("GroupMe's sign-in response doesn't match this login; start the login again")).WithLoginErrorKind(mautrix.LoginErrorKindInternal)
 	}
-	return gl.finishLogin(ctx, params.Get("access_token"))
+	token := params.Get("access_token")
+	if strings.TrimSpace(token) == "" {
+		zerolog.Ctx(ctx).Warn().Strs("fragment_keys", shape.Keys(params)).Msg("GroupMe SSO callback missing access token")
+	}
+	return gl.finishLogin(ctx, token)
 }
 
 func (gl *GMLogin) browserVerificationStep(hidden bool, instructions l10n.Message) *bridgev2.LoginStep {

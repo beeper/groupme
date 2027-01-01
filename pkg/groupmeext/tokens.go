@@ -8,6 +8,9 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+
+	"github.com/rs/zerolog"
+	"go.mau.fi/util/shape"
 )
 
 type AccessTokenInfo struct {
@@ -51,18 +54,30 @@ func CurrentAccessToken(ctx context.Context, hc *http.Client, accessToken string
 	if resp.StatusCode != http.StatusOK {
 		return nil, 0, fmt.Errorf("listing GroupMe access tokens returned HTTP %d", resp.StatusCode)
 	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
+	if err != nil {
+		return nil, 0, fmt.Errorf("invalid GroupMe access token list: %w", err)
+	}
 	var result struct {
 		Response struct {
 			AccessTokens []accessTokenEntry `json:"access_tokens"`
 		} `json:"response"`
 	}
-	if err = json.NewDecoder(io.LimitReader(resp.Body, 1024*1024)).Decode(&result); err != nil {
+	if err = json.Unmarshal(raw, &result); err != nil {
+		zerolog.Ctx(ctx).Warn().Err(err).Strs("response_shape", shape.JSON(raw, 4)).Msg("Failed to decode GroupMe access token list")
 		return nil, 0, fmt.Errorf("invalid GroupMe access token list: %w", err)
 	}
 	for _, token := range result.Response.AccessTokens {
 		if token.Current {
-			current = &AccessTokenInfo{AppID: token.AppID, CreatedAt: parseTokenTime(token.CreatedAt)}
+			createdAt := parseTokenTime(token.CreatedAt)
+			if createdAt.IsZero() && len(token.CreatedAt) > 0 && string(token.CreatedAt) != "null" {
+				zerolog.Ctx(ctx).Warn().Strs("created_at_shape", shape.JSON(token.CreatedAt, 2)).Msg("Unrecognized GroupMe access token created_at format")
+			}
+			current = &AccessTokenInfo{AppID: token.AppID, CreatedAt: createdAt}
 		}
+	}
+	if current == nil {
+		zerolog.Ctx(ctx).Warn().Int("token_count", len(result.Response.AccessTokens)).Strs("response_shape", shape.JSON(raw, 4)).Msg("GroupMe access token list missing current entry")
 	}
 	return current, len(result.Response.AccessTokens), nil
 }

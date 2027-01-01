@@ -28,6 +28,8 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/rs/zerolog"
+	"go.mau.fi/util/shape"
 	"maunium.net/go/mautrix/event"
 
 	"github.com/beeper/groupme-lib"
@@ -69,7 +71,7 @@ func sameMediaURL(a, b string) bool {
 
 // GroupMe appends media URLs and document notices to the text for older
 // clients; its own clients hide them when the attachment is shown.
-func visibleText(msg *groupme.Message, hideFileNotice bool) string {
+func visibleText(log *zerolog.Logger, msg *groupme.Message, hideFileNotice bool) string {
 	text := msg.Text
 	for {
 		trimmed := strings.TrimRightFunc(text, unicode.IsSpace)
@@ -103,7 +105,7 @@ func visibleText(msg *groupme.Message, hideFileNotice bool) string {
 	}) {
 		return ""
 	}
-	if link := calendarEventLink(msg); link != "" && !strings.Contains(text, link) {
+	if link := calendarEventLink(log, msg); link != "" && !strings.Contains(text, link) {
 		if text = strings.TrimRightFunc(text, unicode.IsSpace); text != "" {
 			text += "\n"
 		}
@@ -112,20 +114,28 @@ func visibleText(msg *groupme.Message, hideFileNotice bool) string {
 	return text
 }
 
-func calendarEventLink(msg *groupme.Message) string {
+func calendarEventLink(log *zerolog.Logger, msg *groupme.Message) string {
 	if msg.Event == nil || msg.Event.Type != "calendar.event.created" {
 		return ""
 	}
 	var data struct {
 		URL string `json:"url"`
 	}
-	if json.Unmarshal(msg.Event.Data, &data) != nil || !strings.HasPrefix(data.URL, "https://") {
+	if err := json.Unmarshal(msg.Event.Data, &data); err != nil {
+		log.Warn().Err(err).Str("event_type", msg.Event.Type).Strs("event_data_shape", shape.JSON(msg.Event.Data, 3)).Msg("Failed to parse GroupMe calendar event data")
+		return ""
+	}
+	if data.URL == "" {
+		return ""
+	}
+	if !strings.HasPrefix(data.URL, "https://") {
+		log.Warn().Str("event_type", msg.Event.Type).Str("url_shape", shape.URL(data.URL)).Msg("Ignoring GroupMe calendar event link with unexpected URL")
 		return ""
 	}
 	return data.URL
 }
 
-func albumAttachments(msg *groupme.Message) []*groupme.Attachment {
+func albumAttachments(log *zerolog.Logger, msg *groupme.Message) []*groupme.Attachment {
 	if msg.Event == nil || msg.Event.Type != "gallery.album.add.media" {
 		return nil
 	}
@@ -135,7 +145,8 @@ func albumAttachments(msg *groupme.Message) []*groupme.Attachment {
 			MediaURLs  []string `json:"media_urls"`
 		} `json:"album"`
 	}
-	if json.Unmarshal(msg.Event.Data, &data) != nil {
+	if err := json.Unmarshal(msg.Event.Data, &data); err != nil {
+		log.Warn().Err(err).Str("event_type", msg.Event.Type).Strs("event_data_shape", shape.JSON(msg.Event.Data, 3)).Msg("Failed to parse GroupMe album event data")
 		return nil
 	}
 	var atts []*groupme.Attachment
@@ -144,8 +155,14 @@ func albumAttachments(msg *groupme.Message) []*groupme.Attachment {
 			continue
 		}
 		attType := groupme.Image
-		if i < len(data.Album.MediaTypes) && data.Album.MediaTypes[i] == "video" {
-			attType = groupme.Video
+		if i < len(data.Album.MediaTypes) {
+			switch data.Album.MediaTypes[i] {
+			case "video":
+				attType = groupme.Video
+			case "", "image":
+			default:
+				log.Debug().Str("media_type", data.Album.MediaTypes[i]).Str("url_shape", shape.URL(mediaURL)).Msg("Unknown GroupMe album media type")
+			}
 		}
 		atts = append(atts, &groupme.Attachment{Type: attType, URL: mediaURL})
 	}
