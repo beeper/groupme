@@ -59,16 +59,17 @@ func RegisterFCMPush(ctx context.Context, hc *http.Client, accessToken, pushToke
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		return fmt.Errorf("GroupMe push registration returned HTTP %d", resp.StatusCode)
 	}
+	var raw bytes.Buffer
 	var result struct {
 		Response struct {
 			Registration *registration `json:"push_registration"`
 		} `json:"response"`
 	}
-	if err = json.NewDecoder(io.LimitReader(resp.Body, 64*1024)).Decode(&result); err != nil {
-		return fmt.Errorf("invalid GroupMe push registration response")
+	if err = json.NewDecoder(io.TeeReader(io.LimitReader(resp.Body, 64*1024), &raw)).Decode(&result); err != nil {
+		return fmt.Errorf("invalid GroupMe push registration response (shape=%s)", formatJSONShape(raw.Bytes(), 3))
 	}
 	if result.Response.Registration == nil || *result.Response.Registration != want {
-		return fmt.Errorf("GroupMe push registration response does not match the requested registration")
+		return fmt.Errorf("GroupMe push registration response does not match the requested registration (shape=%s)", formatJSONShape(raw.Bytes(), 3))
 	}
 	return nil
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/event"
 
@@ -165,6 +166,8 @@ func (gc *GMClient) addGroupMember(ctx context.Context, groupID, userID groupme.
 				return permanentFailure(event.MessageStatusUnsupported, "GroupMe doesn't allow adding %s from their region", name)
 			case failed.Code == http.StatusUnauthorized:
 				return permanentFailure(event.MessageStatusNoPermission, "GroupMe didn't let you add %s, they need to be one of your GroupMe contacts", name)
+			default:
+				zerolog.Ctx(ctx).Warn().Int("code", failed.Code).Str("code_detailed", string(failed.CodeDetailed)).Msg("Unmapped GroupMe add member failure code")
 			}
 		}
 		return permanentFailure(event.MessageStatusNoPermission, "GroupMe didn't let you add %s", name)

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
@@ -96,6 +97,7 @@ func (gc *GMClient) HandleMatrixPollVote(ctx context.Context, msg *bridgev2.Matr
 		return nil, pollVoteError("GroupMe vote withdrawal is not supported")
 	}
 	if poll.Type != "single" && poll.Type != "multi" {
+		zerolog.Ctx(ctx).Warn().Str("poll_type", poll.Type).Str("poll_visibility", poll.Visibility).Msg("Unsupported GroupMe poll type")
 		return nil, pollVoteError("Unsupported GroupMe poll type")
 	}
 	if poll.Type == "single" && len(answers) != 1 {

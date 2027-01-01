@@ -1,6 +1,7 @@
 package connector
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	"go.mau.fi/util/shape"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
@@ -258,6 +260,9 @@ func (gc *GMClient) fetchMessagePage(ctx context.Context, portalID networkid.Por
 	}
 	for _, msg := range messages {
 		if msg == nil || msg.ID == "" {
+			if msg != nil && msg.Event != nil {
+				return nil, fmt.Errorf("GroupMe history response is missing a message ID (event_type=%s, shape=%s)", msg.Event.Type, cmp.Or(strings.Join(shape.JSON(msg.Event.Data, 3), ","), "empty"))
+			}
 			return nil, fmt.Errorf("GroupMe history response is missing a message ID")
 		}
 		if msg.UserID != "" {
@@ -270,7 +275,7 @@ func (gc *GMClient) fetchMessagePage(ctx context.Context, portalID networkid.Por
 			}
 			if mismatch != "" {
 				mappedKind, _ := ParsePortalID(mapped)
-				zerolog.Ctx(ctx).Warn().
+				evt := zerolog.Ctx(ctx).Warn().
 					Str("message_id", string(msg.ID)).
 					Str("mismatch", mismatch).
 					Str("portal_type", string(kind)).
@@ -283,8 +288,14 @@ func (gc *GMClient) fetchMessagePage(ctx context.Context, portalID networkid.Por
 					Bool("sender_is_partner", msg.UserID == chatID).
 					Bool("sender_id_matches_user_id", msg.SenderID == msg.UserID).
 					Str("sender_type", string(msg.SenderType)).
-					Bool("system", msg.System).
-					Msg("GroupMe history message doesn't match the requested conversation")
+					Bool("system", msg.System)
+				if msg.Event != nil {
+					evt = evt.Str("native_event_type", msg.Event.Type)
+					if len(msg.Event.Data) > 0 {
+						evt = evt.Strs("event_data_shape", shape.JSON(msg.Event.Data, 3))
+					}
+				}
+				evt.Msg("GroupMe history message doesn't match the requested conversation")
 				return nil, fmt.Errorf("GroupMe history response belongs to another conversation (%s mismatch)", mismatch)
 			}
 		}
@@ -351,7 +362,17 @@ func (gc *GMClient) FetchMessages(ctx context.Context, params bridgev2.FetchMess
 				continue
 			}
 			if msg.UserID == "" {
-				zerolog.Ctx(ctx).Warn().Str("message_id", string(msg.ID)).Msg("Skipping GroupMe history message without a sender ID")
+				evt := zerolog.Ctx(ctx).Warn().
+					Str("message_id", string(msg.ID)).
+					Str("sender_type", string(msg.SenderType)).
+					Bool("system", msg.System)
+				if msg.Event != nil {
+					evt = evt.Str("native_event_type", msg.Event.Type)
+					if len(msg.Event.Data) > 0 {
+						evt = evt.Strs("event_data_shape", shape.JSON(msg.Event.Data, 3))
+					}
+				}
+				evt.Msg("Skipping GroupMe history message without a sender ID")
 				continue
 			}
 			messages = append(messages, msg)
@@ -386,6 +407,7 @@ func (gc *GMClient) FetchMessages(ctx context.Context, params bridgev2.FetchMess
 		if err != nil {
 			return nil, err
 		}
+		gc.logUnknownReactions(zerolog.Ctx(ctx), msg)
 		resp.Messages = append(resp.Messages, &bridgev2.BackfillMessage{
 			ConvertedMessage: converted, ID: MakeMessageID(msg.ID), Sender: sender,
 			Timestamp: msg.CreatedAt.ToTime(), Reactions: gc.messageReactions(msg).ToBackfill(),

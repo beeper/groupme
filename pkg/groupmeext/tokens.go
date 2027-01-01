@@ -1,6 +1,7 @@
 package groupmeext
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,11 +9,14 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+
+	"go.mau.fi/util/shape"
 )
 
 type AccessTokenInfo struct {
-	AppID     string
-	CreatedAt time.Time
+	AppID          string
+	CreatedAt      time.Time
+	CreatedAtShape []string
 }
 
 type accessTokenEntry struct {
@@ -37,32 +41,40 @@ func parseTokenTime(raw json.RawMessage) time.Time {
 	return t
 }
 
-func CurrentAccessToken(ctx context.Context, hc *http.Client, accessToken string) (current *AccessTokenInfo, total int, err error) {
+func CurrentAccessToken(ctx context.Context, hc *http.Client, accessToken string) (current *AccessTokenInfo, total int, responseShape []string, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://v2.groupme.com/access_tokens", nil)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 	req.Header.Set("X-Access-Token", accessToken)
 	resp, err := hc.Do(req)
 	if err != nil {
-		return nil, 0, fmt.Errorf("listing GroupMe access tokens: %w", stripURLError(err))
+		return nil, 0, nil, fmt.Errorf("listing GroupMe access tokens: %w", stripURLError(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, 0, fmt.Errorf("listing GroupMe access tokens returned HTTP %d", resp.StatusCode)
+		return nil, 0, nil, fmt.Errorf("listing GroupMe access tokens returned HTTP %d", resp.StatusCode)
 	}
+	var raw bytes.Buffer
 	var result struct {
 		Response struct {
 			AccessTokens []accessTokenEntry `json:"access_tokens"`
 		} `json:"response"`
 	}
-	if err = json.NewDecoder(io.LimitReader(resp.Body, 1024*1024)).Decode(&result); err != nil {
-		return nil, 0, fmt.Errorf("invalid GroupMe access token list: %w", err)
+	if err = json.NewDecoder(io.TeeReader(io.LimitReader(resp.Body, 1024*1024), &raw)).Decode(&result); err != nil {
+		return nil, 0, nil, fmt.Errorf("invalid GroupMe access token list (shape=%s): %w", formatJSONShape(raw.Bytes(), 4), err)
 	}
 	for _, token := range result.Response.AccessTokens {
 		if token.Current {
-			current = &AccessTokenInfo{AppID: token.AppID, CreatedAt: parseTokenTime(token.CreatedAt)}
+			info := &AccessTokenInfo{AppID: token.AppID, CreatedAt: parseTokenTime(token.CreatedAt)}
+			if info.CreatedAt.IsZero() && len(token.CreatedAt) > 0 && string(bytes.TrimSpace(token.CreatedAt)) != "null" {
+				info.CreatedAtShape = shape.JSON(token.CreatedAt, 2)
+			}
+			current = info
 		}
 	}
-	return current, len(result.Response.AccessTokens), nil
+	if current == nil {
+		responseShape = shape.JSON(raw.Bytes(), 4)
+	}
+	return current, len(result.Response.AccessTokens), responseShape, nil
 }

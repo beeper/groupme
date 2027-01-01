@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"go.mau.fi/util/shape"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/simplevent"
 	"maunium.net/go/mautrix/event"
@@ -54,8 +55,13 @@ func (gc *GMClient) messageDeleteEvent(msg groupme.Message) (*simplevent.Message
 		MessageID groupme.ID `json:"message_id"`
 	}
 	key := gc.portalKeyForMessage(&msg)
-	if json.Unmarshal(msg.Event.Data, &data) != nil || data.MessageID == "" || key.ID == "" {
-		gc.UserLogin.Log.Warn().Msg("Ignoring malformed GroupMe message deletion")
+	if err := json.Unmarshal(msg.Event.Data, &data); err != nil || data.MessageID == "" || key.ID == "" {
+		gc.UserLogin.Log.Warn().
+			Bool("decode_error", err != nil).
+			Strs("event_data_shape", shape.JSON(msg.Event.Data, 3)).
+			Bool("has_message_id", data.MessageID != "").
+			Bool("has_portal", key.ID != "").
+			Msg("Ignoring malformed GroupMe message deletion")
 		return nil, true
 	}
 	return &simplevent.MessageRemove{

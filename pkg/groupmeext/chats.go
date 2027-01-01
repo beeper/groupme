@@ -1,6 +1,7 @@
 package groupmeext
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -39,13 +40,14 @@ func ChatRequiresApproval(ctx context.Context, hc *http.Client, token, conversat
 	if resp.StatusCode != http.StatusOK {
 		return false, &HTTPError{Request: "fetching chat", StatusCode: resp.StatusCode}
 	}
+	var raw bytes.Buffer
 	var parsed struct {
 		Response struct {
 			RequiresApproval bool `json:"requires_approval"`
 		} `json:"response"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1024*1024)).Decode(&parsed); err != nil {
-		return false, fmt.Errorf("decoding chat: %w", err)
+	if err := json.NewDecoder(io.TeeReader(io.LimitReader(resp.Body, 1024*1024), &raw)).Decode(&parsed); err != nil {
+		return false, fmt.Errorf("decoding chat (shape=%s): %w", formatJSONShape(raw.Bytes(), 3), err)
 	}
 	return parsed.Response.RequiresApproval, nil
 }

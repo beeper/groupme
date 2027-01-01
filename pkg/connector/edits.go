@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.mau.fi/util/shape"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
@@ -149,15 +150,19 @@ func (gc *GMClient) messageUpdateEvent(msg groupme.Message) (*simplevent.Message
 		return nil, false
 	}
 	var update groupmeext.MessageUpdate
-	if err := json.Unmarshal(msg.Event.Data, &update); err != nil || update.MessageID == "" || update.SenderID == "" || update.UpdatedAt <= 0 {
-		gc.UserLogin.Log.Warn().Msg("Ignoring malformed GroupMe message update")
+	key := gc.portalKeyForMessage(&msg)
+	if err := json.Unmarshal(msg.Event.Data, &update); err != nil || update.MessageID == "" || update.SenderID == "" || update.UpdatedAt <= 0 || key.ID == "" {
+		gc.UserLogin.Log.Warn().
+			Bool("decode_error", err != nil).
+			Strs("event_data_shape", shape.JSON(msg.Event.Data, 4)).
+			Bool("has_message_id", update.MessageID != "").
+			Bool("has_sender_id", update.SenderID != "").
+			Bool("has_updated_at", update.UpdatedAt > 0).
+			Bool("has_portal", key.ID != "").
+			Msg("Ignoring malformed GroupMe message update")
 		return nil, true
 	}
 	update.RevisionID = msg.ID
-	key := gc.portalKeyForMessage(&msg)
-	if key.ID == "" {
-		return nil, true
-	}
 	return &simplevent.Message[*groupmeext.MessageUpdate]{
 		EventMeta: simplevent.EventMeta{Type: bridgev2.RemoteEventEdit, PortalKey: key,
 			Sender:    bridgev2.EventSender{Sender: MakeUserID(update.SenderID), IsFromMe: string(update.SenderID) == gc.Meta.GMID},

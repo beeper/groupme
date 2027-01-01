@@ -356,19 +356,21 @@ func (gc *GMClient) runSession(ctx context.Context) {
 }
 
 func (gc *GMClient) logAccessToken(ctx context.Context) {
-	current, total, err := groupmeext.CurrentAccessToken(ctx, gc.pushHTTP, gc.Meta.Token)
+	current, total, responseShape, err := groupmeext.CurrentAccessToken(ctx, gc.pushHTTP, gc.Meta.Token)
 	if err != nil {
 		if ctx.Err() == nil {
 			gc.UserLogin.Log.Warn().Err(err).Msg("Failed to look up GroupMe access token")
 		}
 		return
 	} else if current == nil {
-		gc.UserLogin.Log.Warn().Int("token_count", total).Msg("GroupMe access token list has no current token")
+		gc.UserLogin.Log.Warn().Int("token_count", total).Strs("response_shape", responseShape).Msg("GroupMe access token list has no current token")
 		return
 	}
 	evt := gc.UserLogin.Log.Info().Str("app_id", current.AppID).Int("token_count", total)
 	if !current.CreatedAt.IsZero() {
 		evt = evt.Time("created_at", current.CreatedAt).Dur("age", time.Since(current.CreatedAt))
+	} else if len(current.CreatedAtShape) > 0 {
+		evt = evt.Strs("created_at_shape", current.CreatedAtShape)
 	}
 	evt.Msg("GroupMe access token info")
 }

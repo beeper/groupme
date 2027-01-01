@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"go.mau.fi/util/shape"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
@@ -282,6 +283,27 @@ func (gc *GMClient) readCheckpointSyncEvents(ctx context.Context, receipts []gro
 // fields and keep routing, room creation, and Matrix delivery in bridgev2.
 func (gc *GMClient) handleActivity(ctx context.Context, msg groupme.PushMessage) bool {
 	events, handled := gc.parseActivity(msg)
+	if !handled {
+		data := msg.Data()
+		if len(data) == 0 {
+			return false
+		}
+		typ, _ := data["type"].(string)
+		if typ != "ping" && (typ == "" || groupme.RealTimeHandlers[typ] == nil || data["subject"] == nil) {
+			if evt := gc.UserLogin.Log.Debug(); evt.Enabled() {
+				raw, _ := json.Marshal(data)
+				evt.
+					Str("push_type", typ).
+					Str("channel", msg.Channel()).
+					Bool("has_handler", groupme.RealTimeHandlers[typ] != nil).
+					Bool("has_subject", data["subject"] != nil).
+					Strs("data_shape", shape.JSON(raw, 3)).
+					Msg("Unhandled GroupMe push payload")
+			}
+			return true
+		}
+		return false
+	}
 	for _, evt := range events {
 		if del, ok := evt.(*simplevent.ChatDelete); ok {
 			if kind, groupID := ParsePortalID(del.PortalKey.ID); kind == PortalTypeGroup {
@@ -290,7 +312,7 @@ func (gc *GMClient) handleActivity(ctx context.Context, msg groupme.PushMessage)
 		}
 		gc.Main.br.QueueRemoteEvent(gc.UserLogin, evt)
 	}
-	return handled
+	return true
 }
 
 func (gc *GMClient) unsubscribeFromGroup(ctx context.Context, groupID groupme.ID) {
@@ -328,6 +350,7 @@ func (gc *GMClient) parseActivity(msg groupme.PushMessage) ([]bridgev2.RemoteEve
 		} `json:"subject"`
 	}
 	if json.Unmarshal(raw, &data) != nil {
+		gc.UserLogin.Log.Warn().Str("push_type", typ).Strs("data_shape", shape.JSON(raw, 4)).Msg("Failed to decode GroupMe activity push")
 		return nil, true
 	}
 	var events []bridgev2.RemoteEvent

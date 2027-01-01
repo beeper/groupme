@@ -1,6 +1,7 @@
 package groupmeext
 
 import (
+	"cmp"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -13,8 +14,13 @@ import (
 	"strings"
 	"time"
 
+	"go.mau.fi/util/shape"
 	"golang.org/x/net/publicsuffix"
 )
+
+func formatJSONShape(raw []byte, maxDepth int) string {
+	return cmp.Or(strings.Join(shape.JSON(raw, maxDepth), ","), "empty")
+}
 
 // GroupMe documents a 50 MB limit for document sharing.
 const MaxMediaSize = 50_000_000

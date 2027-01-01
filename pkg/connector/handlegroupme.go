@@ -31,6 +31,7 @@ import (
 
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/ptr"
+	"go.mau.fi/util/shape"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/bridgev2/simplevent"
@@ -60,12 +61,25 @@ func (gc *GMClient) HandleTextMessage(msg groupme.Message) {
 		}
 		return
 	}
-	if msg.ID == "" || msg.UserID == "" || gc.portalKeyForMessage(&msg).ID == "" {
-		gc.UserLogin.Log.Warn().Msg("Ignoring malformed GroupMe push message")
+	portalKey := gc.portalKeyForMessage(&msg)
+	if msg.ID == "" || msg.UserID == "" || portalKey.ID == "" {
+		evt := gc.UserLogin.Log.Warn().
+			Bool("has_id", msg.ID != "").
+			Bool("has_user_id", msg.UserID != "").
+			Bool("has_portal", portalKey.ID != "").
+			Str("sender_type", string(msg.SenderType)).
+			Bool("system", msg.System)
+		if msg.Event != nil {
+			evt = evt.Str("event_type", msg.Event.Type)
+			if len(msg.Event.Data) > 0 {
+				evt = evt.Strs("event_data_shape", shape.JSON(msg.Event.Data, 3))
+			}
+		}
+		evt.Msg("Ignoring malformed GroupMe push message")
 		return
 	}
 	gc.Main.br.QueueRemoteEvent(gc.UserLogin, gc.makeRemoteMessage(msg))
-	gc.subscribeToChat(gc.portalKeyForMessage(&msg).ID)
+	gc.subscribeToChat(portalKey.ID)
 	if msg.Event != nil && slices.Contains(chatInfoEventTypes, msg.Event.Type) {
 		gc.resyncGroup(msg.GroupID)
 	}
@@ -192,6 +206,17 @@ func (gc *GMClient) convertGroupMeMessageParts(ctx context.Context, portal *brid
 		}
 	}
 
+	if msg.Event != nil && msg.Event.Type == "group.call.started" {
+		var data struct {
+			User struct {
+				ID groupme.ID `json:"id"`
+			} `json:"user"`
+		}
+		if err := json.Unmarshal(msg.Event.Data, &data); err != nil || data.User.ID == "" {
+			log.Warn().Bool("decode_error", err != nil).Str("event_type", msg.Event.Type).Strs("event_data_shape", shape.JSON(msg.Event.Data, 3)).Msg("Failed to parse GroupMe call event data")
+		}
+	}
+
 	// Poll events carry content in Event.Data; attachments only identify the
 	// poll. Fall back to the native message text if conversion fails.
 	if msg.Event != nil && strings.HasPrefix(msg.Event.Type, "poll.") {
@@ -199,7 +224,7 @@ func (gc *GMClient) convertGroupMeMessageParts(ctx context.Context, portal *brid
 			cm.Parts = append(cm.Parts, part)
 			return cm, nil
 		}
-		log.Warn().Str("event_type", msg.Event.Type).Msg("Failed to convert GroupMe poll event, falling back to bare message text")
+		log.Warn().Str("event_type", msg.Event.Type).Strs("event_data_shape", shape.JSON(msg.Event.Data, 4)).Msg("Failed to convert GroupMe poll event, falling back to bare message text")
 	}
 
 	if allowStickers {
@@ -214,7 +239,7 @@ func (gc *GMClient) convertGroupMeMessageParts(ctx context.Context, portal *brid
 	stickerURL := strings.TrimSpace(msg.Text)
 	isSticker := groupmeext.IsStickerURL(stickerURL)
 	fileFailed := false
-	for i, att := range append(slices.Clone(msg.Attachments), albumAttachments(msg)...) {
+	for i, att := range append(slices.Clone(msg.Attachments), albumAttachments(log, msg)...) {
 		if att == nil {
 			continue
 		}
@@ -325,14 +350,17 @@ func (gc *GMClient) convertGroupMeMessageParts(ctx context.Context, portal *brid
 		case groupme.Poll:
 			// Handled through Event.Data above.
 			continue
-		case groupme.Reply:
+		case groupme.Reply, groupme.Mentions, groupme.Emoji, "postprocessing", "event", "copilot", "partial_image":
 			continue
 
 		default:
+			log.Debug().Str("attachment_type", string(att.Type)).Msg("Ignoring unsupported GroupMe attachment type")
 			continue
 		}
 		if att.Type == groupme.Audio {
-			addVoiceNoteInfo(content, att)
+			if !addVoiceNoteInfo(content, att) {
+				log.Debug().Strs("peaks_shape", shape.JSON(att.Peaks, 2)).Msg("Failed to parse GroupMe voice note waveform")
+			}
 		}
 		partType := event.EventMessage
 		if allowStickers && isSticker && att.Type == groupme.Image {
@@ -346,7 +374,7 @@ func (gc *GMClient) convertGroupMeMessageParts(ctx context.Context, portal *brid
 		})
 	}
 
-	if text := visibleText(msg, !fileFailed); len(text) > 0 || len(cm.Parts) == 0 {
+	if text := visibleText(log, msg, !fileFailed); len(text) > 0 || len(cm.Parts) == 0 {
 		content := &event.MessageEventContent{
 			MsgType: event.MsgText,
 			Body:    text,
@@ -424,6 +452,9 @@ func (gc *GMClient) convertGroupMePollEvent(ctx context.Context, msg *groupme.Me
 			gc.trackPoll(ctx, msg.GroupID, MakeMessageID(msg.ID), poll)
 			return part
 		}
+		if poll.Type != "single" && poll.Type != "multi" {
+			log.Warn().Str("poll_type", poll.Type).Str("poll_status", poll.Status).Str("poll_visibility", poll.Visibility).Msg("Unsupported GroupMe poll type, falling back to text")
+		}
 
 	case "poll.finished":
 		var b strings.Builder
@@ -475,6 +506,7 @@ func (gc *GMClient) HandleLike(msg groupme.Message) {
 	if msg.ID == "" || gc.portalKeyForMessage(&msg).ID == "" {
 		return
 	}
+	gc.logUnknownReactions(&gc.UserLogin.Log, &msg)
 	gc.logUnbridgedReactionTarget(&msg, "snapshot")
 	gc.Main.br.QueueRemoteEvent(gc.UserLogin, &simplevent.ReactionSync{
 		EventMeta:     simplevent.EventMeta{Type: bridgev2.RemoteEventReactionSync, PortalKey: gc.portalKeyForMessage(&msg), Timestamp: time.Now()},
@@ -535,11 +567,22 @@ func (gc *GMClient) logUnbridgedReactionTarget(msg *groupme.Message, reactionTyp
 		Bool("has_parent", msg.ParentID != "")
 	if msg.Event != nil {
 		log = log.Str("event_type", msg.Event.Type)
+		if len(msg.Event.Data) > 0 {
+			log = log.Strs("event_data_shape", shape.JSON(msg.Event.Data, 3))
+		}
 	}
 	if msg.CreatedAt > 0 {
 		log = log.Dur("message_age", time.Since(msg.CreatedAt.ToTime()))
 	}
 	log.Msg("GroupMe reaction targets a message that was never bridged")
+}
+
+func (gc *GMClient) logUnknownReactions(log *zerolog.Logger, msg *groupme.Message) {
+	for _, r := range msg.Reactions {
+		if r.Code == "" && r.Type != "emoji" {
+			log.Debug().Str("reaction_type", r.Type).Msg("Ignoring GroupMe reaction without emoji code")
+		}
+	}
 }
 
 func (gc *GMClient) messageReactions(msg *groupme.Message) *bridgev2.ReactionSyncData {
