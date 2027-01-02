@@ -46,7 +46,11 @@ func streamMediaURL(ctx context.Context, mediaURL, token string) (*MediaStream, 
 	if err != nil {
 		return nil, err
 	}
-	stream := &MediaStream{ReadCloser: resp.Body, MimeType: resp.Header.Get("Content-Type"), Size: max(resp.ContentLength, 0)}
+	return newMediaStream(resp, resp.Header.Get("Content-Type")), nil
+}
+
+func newMediaStream(resp *http.Response, mime string) *MediaStream {
+	stream := &MediaStream{ReadCloser: resp.Body, MimeType: mime, Size: max(resp.ContentLength, 0)}
 	if stream.MimeType == "" {
 		buf := bufio.NewReader(resp.Body)
 		head, _ := buf.Peek(512)
@@ -56,7 +60,7 @@ func streamMediaURL(ctx context.Context, mediaURL, token string) (*MediaStream, 
 			io.Closer
 		}{buf, resp.Body}
 	}
-	return stream, nil
+	return stream
 }
 
 func openMediaURL(ctx context.Context, mediaURL, token string, stream bool) (*http.Response, error) {
@@ -105,19 +109,9 @@ type FileMetadata struct {
 // the group ID, or the conversation ID for DMs. Both
 // native endpoints use X-Access-Token authentication.
 func DownloadFile(ctx context.Context, groupID groupme.ID, fileID, token string) (data []byte, filename, mime string, err error) {
-	meta, err := GetFileMetadata(ctx, groupID, fileID, token)
+	meta, dlResp, err := openFile(ctx, groupID, fileID, token, mediaHTTPClient, MaxMediaSize)
 	if err != nil {
 		return nil, "", "", err
-	}
-	dlReq, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("https://file.groupme.com/v1/%s/files/%s", url.PathEscape(string(groupID)), url.PathEscape(fileID)), nil)
-	if err != nil {
-		return nil, "", "", fmt.Errorf("failed to build file download request")
-	}
-	dlReq.Header.Set("X-Access-Token", token)
-
-	dlResp, err := mediaRequest(dlReq)
-	if err != nil {
-		return nil, "", "", fmt.Errorf("failed to download file: %w", err)
 	}
 	defer dlResp.Body.Close()
 
@@ -126,6 +120,35 @@ func DownloadFile(ctx context.Context, groupID groupme.ID, fileID, token string)
 		return nil, "", "", fmt.Errorf("failed to read downloaded file: %w", err)
 	}
 	return data, meta.FileName, meta.Mime, nil
+}
+
+func OpenFile(ctx context.Context, groupID groupme.ID, fileID, token string) (*MediaStream, error) {
+	meta, dlResp, err := openFile(ctx, groupID, fileID, token, mediaStreamHTTPClient, MaxFileSize)
+	if err != nil {
+		return nil, err
+	}
+	return newMediaStream(dlResp, meta.Mime), nil
+}
+
+func openFile(ctx context.Context, groupID groupme.ID, fileID, token string, client *http.Client, maxSize int) (*FileMetadata, *http.Response, error) {
+	meta, err := GetFileMetadata(ctx, groupID, fileID, token)
+	if err != nil {
+		return nil, nil, err
+	}
+	if meta.FileSize > maxSize {
+		return nil, nil, fmt.Errorf("GroupMe file exceeds maximum size (%d > %d)", meta.FileSize, maxSize)
+	}
+	dlReq, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("https://file.groupme.com/v1/%s/files/%s", url.PathEscape(string(groupID)), url.PathEscape(fileID)), nil)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to build file download request")
+	}
+	dlReq.Header.Set("X-Access-Token", token)
+
+	dlResp, err := requestMedia(dlReq, client, validateMediaURL)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to download file: %w", err)
+	}
+	return meta, dlResp, nil
 }
 
 func GetFileMetadata(ctx context.Context, groupID groupme.ID, fileID, token string) (*FileMetadata, error) {
@@ -164,8 +187,8 @@ func GetFileMetadata(ctx context.Context, groupID groupme.ID, fileID, token stri
 		return nil, &HTTPError{Request: "GroupMe file metadata", StatusCode: meta[0].Meta}
 	case meta[0].FileData.FileName == "":
 		return nil, fmt.Errorf("GroupMe returned invalid file metadata: empty file name (size %d, mime type set %t, shape=%s)", meta[0].FileData.FileSize, meta[0].FileData.Mime != "", formatJSONShape(raw.Bytes(), 4))
-	case meta[0].FileData.FileSize < 0 || meta[0].FileData.FileSize > MaxMediaSize:
-		return nil, fmt.Errorf("GroupMe returned invalid file metadata: size %d outside 0-%d (shape=%s)", meta[0].FileData.FileSize, MaxMediaSize, formatJSONShape(raw.Bytes(), 4))
+	case meta[0].FileData.FileSize < 0 || meta[0].FileData.FileSize > MaxFileSize:
+		return nil, fmt.Errorf("GroupMe returned invalid file metadata: size %d outside 0-%d (shape=%s)", meta[0].FileData.FileSize, MaxFileSize, formatJSONShape(raw.Bytes(), 4))
 	}
 	return &meta[0].FileData, nil
 }

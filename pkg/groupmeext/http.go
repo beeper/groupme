@@ -25,6 +25,9 @@ func formatJSONShape(raw []byte, maxDepth int) string {
 // GroupMe documents a 50 MB limit for document sharing.
 const MaxMediaSize = 50_000_000
 
+// GroupMe web accepts file attachments up to 1 GiB.
+const MaxFileSize = 1 << 30
+
 var mediaHTTPClient = newMediaHTTPClient(validateMediaURL)
 var imageHTTPClient = newMediaHTTPClient(validateImageURL)
 var mediaStreamHTTPClient = newMediaStreamHTTPClient(validateMediaURL)
